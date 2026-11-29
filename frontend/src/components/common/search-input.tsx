@@ -7,9 +7,10 @@ interface SearchInputProps {
   onChange: (value: string) => void;
   placeholder?: string;
   className?: string;
+  autoFocus?: boolean;
 }
 
-export function SearchInput({ value, onChange, placeholder = 'Buscar…', className }: SearchInputProps) {
+export function SearchInput({ value, onChange, placeholder = 'Buscar…', className, autoFocus }: SearchInputProps) {
   return (
     <div className={cn('relative z-10', className)}>
       <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -20,6 +21,7 @@ export function SearchInput({ value, onChange, placeholder = 'Buscar…', classN
         className="pl-8 pr-11"
         aria-label={placeholder}
         enterKeyHint="search"
+        autoFocus={autoFocus}
       />
       {value ? (
         <button

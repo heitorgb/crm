@@ -50,6 +50,11 @@ export class ConversationsController {
     return this.conversations.list(query);
   }
 
+  @Get('stores')
+  listStores() {
+    return this.conversations.listStores();
+  }
+
   @Get('unread-count')
   unreadCount() {
     return this.conversations.unreadTotal();

@@ -8,7 +8,7 @@ import { LandingLinkButton } from './landing-link-button';
 export function LandingHeader() {
   const [menuOpen, setMenuOpen] = useState(false);
   const session = useAuthStore((state) => state.session);
-  const entryHref = session ? '/atendimento/conversas' : '/login';
+  const entryHref = session ? '/inicio' : '/login';
   const entryLabel = session ? 'Abrir plataforma' : 'Entrar';
 
   useEffect(() => {

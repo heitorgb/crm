@@ -83,11 +83,17 @@ export class ModulesService {
   /** `null` means the member is not restricted to specific modules. */
   async grantedModuleKeys(member: ModuleMember): Promise<Set<string> | null> {
     if (member.role !== 'USER') return null;
-    const rows = await this.prisma.tenantUserModule.findMany({
-      where: { tenantId: member.tenantId, tenantUserId: member.membershipId },
-      select: { module: { select: { key: true } } },
+    const membership = await this.prisma.tenantUser.findUnique({
+      where: { tenantId_id: { tenantId: member.tenantId, id: member.membershipId } },
+      select: {
+        moduleAccessRestricted: true,
+        moduleAccess: { select: { module: { select: { key: true } } } },
+      },
     });
-    return rows.length === 0 ? null : new Set(rows.map((row) => row.module.key));
+    if (membership && !membership.moduleAccessRestricted && membership.moduleAccess.length === 0) {
+      return null;
+    }
+    return new Set(membership?.moduleAccess.map((row) => row.module.key));
   }
 
   /** Members allowed to use the module, for queries such as push device lookup. */
@@ -95,7 +101,7 @@ export class ModulesService {
     return {
       OR: [
         { role: { not: 'USER' } },
-        { moduleAccess: { none: {} } },
+        { moduleAccessRestricted: false, moduleAccess: { none: {} } },
         { moduleAccess: { some: { module: { key: moduleKey } } } },
       ],
     };

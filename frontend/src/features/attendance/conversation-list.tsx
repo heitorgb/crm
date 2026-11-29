@@ -1,14 +1,20 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Archive,
   ArchiveRestore,
+  Check,
+  ChevronDown,
   MessageSquare,
   MoreVertical,
   Pin,
   PinOff,
+  Search,
   Smartphone,
+  Store,
   Tags,
   Trash2,
+  X,
 } from 'lucide-react';
 import { EmptyState } from '@/components/common/empty-state';
 import { SearchInput } from '@/components/common/search-input';
@@ -21,6 +27,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
   Select,
   SelectContent,
@@ -29,9 +36,8 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { cn } from '@/lib/utils';
-import type { Conversation, ConversationStatus, WhatsAppInstance } from '@/types/attendance';
+import type { Conversation, ConversationStatus, ConversationStore, WhatsAppInstance } from '@/types/attendance';
 import {
   conversationLabel,
   conversationPreview,
@@ -56,6 +62,12 @@ interface ConversationListProps {
   instanceId: string;
   onInstanceChange: (value: string) => void;
   instances: WhatsAppInstance[];
+  storeId: string;
+  stores: ConversationStore[];
+  storesPending: boolean;
+  storesError: boolean;
+  onRetryStores: () => void;
+  onStoreChange: (value: string) => void;
   onTogglePin: (conversation: Conversation) => void;
   pinPendingId: string | null;
   archived: boolean;
@@ -81,6 +93,12 @@ export function ConversationList({
   instanceId,
   onInstanceChange,
   instances,
+  storeId,
+  stores,
+  storesPending,
+  storesError,
+  onRetryStores,
+  onStoreChange,
   onTogglePin,
   pinPendingId,
   archived,
@@ -91,71 +109,160 @@ export function ConversationList({
   deletePendingId,
   onEditTags,
 }: ConversationListProps) {
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const activeConversation = conversations.find((item) => item.id === activeId) ?? null;
+  const showSearch = searchOpen || Boolean(search);
+  const selectedStore = stores.find((store) => store.id === storeId);
+  const filterActive = storeId !== 'ALL' || instanceId !== 'ALL' || status !== 'ALL';
+  const hasFilters = filterActive || Boolean(search.trim());
+  const hasConnectedInstance = instances.some((instance) => instance.active && instance.status === 'CONNECTED');
+  const storeOptions = [{ id: 'ALL', name: 'Todas as lojas' }, ...stores];
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col border-r border-border bg-card">
-      <div className="hidden h-14 items-center border-b border-border px-4 lg:flex">
-        <h2 className="text-sm font-semibold text-foreground">Conversas</h2>
-        <div className="ml-auto flex items-center gap-2">
+      <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border px-3 sm:px-4">
+        <h2 className="truncate text-sm font-semibold text-foreground">
+          {archived ? 'Arquivadas' : 'Conversas'}
+        </h2>
+        <div className="flex shrink-0 items-center gap-1 text-muted-foreground">
           {activeConversation ? (
-            <Button variant="ghost" size="sm" onClick={() => onEditTags(activeConversation)}>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="hidden lg:inline-flex"
+              aria-label="Etiquetas"
+              title="Etiquetas"
+              onClick={() => onEditTags(activeConversation)}
+            >
               <Tags />
-              Etiquetas
             </Button>
           ) : null}
-          <span className="text-xs text-muted-foreground">{conversations.length}</span>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-11 lg:size-9"
+            aria-label={showSearch ? 'Fechar busca' : 'Buscar conversas'}
+            title={showSearch ? 'Fechar busca' : 'Buscar conversas'}
+            aria-expanded={showSearch}
+            onClick={() => {
+              setSearchOpen(!showSearch);
+              if (showSearch) onSearchChange('');
+            }}
+          >
+            {showSearch ? <X /> : <Search />}
+          </Button>
+          <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
+            <PopoverTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                className={cn('h-11 w-12 gap-0.5 lg:h-9', filterActive && 'bg-primary/10 text-primary')}
+                aria-label={selectedStore ? `Filtrar por loja: ${selectedStore.name}` : 'Filtrar por loja'}
+                title={selectedStore?.name ?? 'Filtrar conversas'}
+              >
+                <Store />
+                <ChevronDown className="!size-3" />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent
+              align="end"
+              collisionPadding={12}
+              aria-label="Filtros de conversas"
+              className="max-h-[var(--radix-popover-content-available-height)] w-64 max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-xl p-2"
+            >
+              <p className="px-2 pb-1 pt-1 text-xs font-medium text-muted-foreground">Lojas disponíveis</p>
+              <div className="max-h-52 space-y-1 overflow-y-auto" role="group" aria-label="Lojas disponíveis">
+                {storeOptions.map((store) => (
+                  <button
+                    key={store.id}
+                    type="button"
+                    aria-pressed={store.id === storeId}
+                    onClick={() => {
+                      onStoreChange(store.id);
+                      setFiltersOpen(false);
+                    }}
+                    className={cn(
+                      'flex min-h-11 w-full items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring lg:min-h-9',
+                      store.id === storeId ? 'bg-primary/10 font-medium text-primary' : 'bg-muted/40',
+                    )}
+                  >
+                    <span aria-hidden="true" className={cn('size-2 shrink-0 rounded-full', store.id === 'ALL' ? 'bg-muted-foreground' : 'bg-primary/70')} />
+                    <span className="min-w-0 flex-1 truncate" title={store.name}>{store.name}</span>
+                    {store.id === storeId ? <Check className="size-4 shrink-0" aria-hidden="true" /> : null}
+                  </button>
+                ))}
+              </div>
+              {storesPending ? (
+                <p role="status" className="px-2 py-2 text-xs text-muted-foreground">Carregando lojas…</p>
+              ) : storesError ? (
+                <div className="space-y-1 px-2 py-2">
+                  <p className="text-xs text-muted-foreground">Não foi possível carregar as lojas.</p>
+                  <Button size="sm" variant="outline" onClick={onRetryStores}>Tentar novamente</Button>
+                </div>
+              ) : stores.length === 0 ? (
+                <p className="px-2 py-2 text-xs text-muted-foreground">Nenhuma loja com WhatsApp vinculado.</p>
+              ) : null}
+              <div className="mt-2 space-y-2 border-t border-border pt-2">
+                <Select value={instanceId} onValueChange={onInstanceChange}>
+                  <SelectTrigger aria-label="Filtrar por WhatsApp" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="ALL">Todos os WhatsApps</SelectItem>
+                    {instances.map((instance) => (
+                      <SelectItem key={instance.id} value={instance.id}>{instance.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Select
+                  value={status}
+                  onValueChange={(value) => onStatusChange(value as ConversationStatus | 'ALL')}
+                >
+                  <SelectTrigger aria-label="Filtrar por status" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="ALL">Todos os status</SelectItem>
+                    <SelectItem value="OPEN">Abertas</SelectItem>
+                    <SelectItem value="CLOSED">Encerradas</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </PopoverContent>
+          </Popover>
+          <Button
+            variant="ghost"
+            size="icon"
+            className={cn('size-11 lg:size-9', archived && 'bg-primary/10 text-primary')}
+            aria-label="Arquivadas"
+            aria-pressed={archived}
+            title={archived ? 'Voltar à caixa de entrada' : 'Arquivadas'}
+            onClick={() => onArchivedChange(!archived)}
+          >
+            <svg
+              aria-hidden="true"
+              className="!size-5"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M3 8h18v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8l2-4h14l2 4M12 11v6m-3-3 3 3 3-3" />
+            </svg>
+          </Button>
         </div>
       </div>
 
-      <div className="shrink-0 border-b border-border p-2.5 sm:p-3">
-        <SearchInput value={search} onChange={onSearchChange} placeholder="Buscar conversa" />
-      </div>
+      {showSearch ? (
+        <div className="shrink-0 border-b border-border p-2.5 sm:p-3">
+          <SearchInput value={search} onChange={onSearchChange} placeholder="Buscar conversa" autoFocus={searchOpen} />
+        </div>
+      ) : null}
 
       <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin">
-        <div className="space-y-2 border-b border-border p-2.5 sm:p-3">
-        <Tabs
-          value={archived ? 'archived' : 'inbox'}
-          onValueChange={(value) => onArchivedChange(value === 'archived')}
-        >
-          <TabsList className="h-auto w-full p-0.5 lg:h-9 lg:p-1">
-            <TabsTrigger value="inbox" className="min-h-11 min-w-0 flex-1 px-2 lg:min-h-0 lg:px-3">
-              Caixa de entrada
-            </TabsTrigger>
-            <TabsTrigger value="archived" className="min-h-11 min-w-0 flex-1 px-2 lg:min-h-0 lg:px-3">
-              Arquivadas
-            </TabsTrigger>
-          </TabsList>
-        </Tabs>
-        <div className="hidden gap-2 lg:flex">
-          <Select value={instanceId} onValueChange={onInstanceChange}>
-            <SelectTrigger aria-label="Filtrar por WhatsApp" className="flex-1">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="ALL">Todos os WhatsApps</SelectItem>
-              {instances.map((instance) => (
-                <SelectItem key={instance.id} value={instance.id}>
-                  {instance.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Select
-            value={status}
-            onValueChange={(value) => onStatusChange(value as ConversationStatus | 'ALL')}
-          >
-            <SelectTrigger aria-label="Filtrar por status" className="w-[45%]">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="ALL">Todas</SelectItem>
-              <SelectItem value="OPEN">Abertas</SelectItem>
-              <SelectItem value="CLOSED">Encerradas</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        </div>
         {isPending ? (
           <div className="space-y-1 p-2">
             {Array.from({ length: 8 }).map((_, index) => (
@@ -175,21 +282,21 @@ export function ConversationList({
               <EmptyState
                 icon={Archive}
                 title="Nenhuma conversa arquivada"
-                description="As conversas que você arquivar aparecem aqui."
+                description={hasFilters ? 'Nenhuma conversa corresponde aos filtros atuais.' : 'As conversas que você arquivar aparecem aqui.'}
               />
             ) : (
               <EmptyState
                 icon={MessageSquare}
                 title="Nenhuma conversa"
-                description="As conversas aparecem aqui quando o WhatsApp receber mensagens."
-                action={
+                description={hasFilters ? 'Nenhuma conversa corresponde aos filtros atuais.' : 'As conversas aparecem aqui quando o WhatsApp receber mensagens.'}
+                action={hasFilters || hasConnectedInstance ? undefined : (
                   <Button variant="outline" asChild>
                     <Link to="/configuracoes?tab=whatsapp">
                       <Smartphone />
                       Conectar WhatsApp
                     </Link>
                   </Button>
-                }
+                )}
               />
             )}
           </div>

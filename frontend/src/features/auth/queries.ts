@@ -39,7 +39,7 @@ export function useLogin(onAuthenticated?: (input: LoginInput) => void) {
       }
 
       onAuthenticated?.(input);
-      navigate('/atendimento/conversas', { replace: true });
+      navigate('/inicio', { replace: true });
     },
   });
 }

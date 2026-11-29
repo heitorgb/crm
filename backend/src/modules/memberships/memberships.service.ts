@@ -38,6 +38,7 @@ export interface MemberWithUser {
   role: Role;
   active: boolean;
   storeIds: string[];
+  moduleAccessRestricted: boolean;
   moduleKeys: string[];
 }
 
@@ -66,6 +67,7 @@ const MEMBER_WITH_USER_SELECT = {
   active: true,
   user: { select: { name: true, email: true, avatarUpdatedAt: true } },
   storeAccess: { select: { storeId: true } },
+  moduleAccessRestricted: true,
   moduleAccess: { select: { module: { select: { key: true } } } },
 } satisfies Prisma.TenantUserSelect;
 
@@ -237,42 +239,57 @@ export class MembershipsService {
       }
     }
 
-    let moduleIds: string[] | undefined;
-    if (dto.moduleKeys) {
+    const moduleKeys = dto.moduleAccessRestricted === false ? [] : dto.moduleKeys;
+    const moduleAccessRestricted = dto.moduleAccessRestricted
+      ?? (moduleKeys ? moduleKeys.length > 0 : undefined);
+
+    let moduleIds: string[] | undefined = moduleKeys && [];
+    if (moduleKeys?.length) {
       const modules = await this.prisma.module.findMany({
-        where: { key: { in: dto.moduleKeys }, controllable: true },
+        where: { key: { in: moduleKeys }, controllable: true },
         select: { id: true },
       });
-      if (modules.length !== dto.moduleKeys.length) {
+      if (modules.length !== moduleKeys.length) {
         throw new MemberModuleNotFoundError();
       }
       moduleIds = modules.map((module) => module.id);
     }
 
+    const where = { tenantId_id: { tenantId, id: membershipId } };
     const updated = await this.prisma.$transaction(async (tx) => {
-      if (storeIds) {
-        await tx.tenantUserStore.deleteMany({ where: { tenantId, tenantUserId: membershipId } });
-        await tx.tenantUserStore.createMany({
-          data: storeIds.map((storeId) => ({ tenantId, tenantUserId: membershipId, storeId })),
-        });
-      }
-      if (moduleIds) {
-        await tx.tenantUserModule.deleteMany({ where: { tenantId, tenantUserId: membershipId } });
-        await tx.tenantUserModule.createMany({
-          data: moduleIds.map((moduleId) => ({ tenantId, tenantUserId: membershipId, moduleId })),
-        });
-      }
-      return tx.tenantUser.update({
-        where: { id: membershipId },
+      const member = await tx.tenantUser.update({
+        where,
         data: {
           ...(dto.role !== undefined ? { role: dto.role } : {}),
           ...(dto.active !== undefined ? { active: dto.active } : {}),
+          ...(moduleAccessRestricted !== undefined ? { moduleAccessRestricted } : {}),
+          ...(storeIds ? { updatedAt: new Date() } : {}),
         },
         select: MEMBER_WITH_USER_SELECT,
       });
+
+      if (storeIds) {
+        await tx.tenantUserStore.deleteMany({ where: { tenantId, tenantUserId: membershipId } });
+        if (storeIds.length > 0) {
+          await tx.tenantUserStore.createMany({
+            data: storeIds.map((storeId) => ({ tenantId, tenantUserId: membershipId, storeId })),
+          });
+        }
+      }
+      if (moduleIds) {
+        await tx.tenantUserModule.deleteMany({ where: { tenantId, tenantUserId: membershipId } });
+        if (moduleIds.length > 0) {
+          await tx.tenantUserModule.createMany({
+            data: moduleIds.map((moduleId) => ({ tenantId, tenantUserId: membershipId, moduleId })),
+          });
+        }
+      }
+      return storeIds || moduleIds
+        ? tx.tenantUser.findUniqueOrThrow({ where, select: MEMBER_WITH_USER_SELECT })
+        : member;
     });
 
-    if (storeIds !== undefined || moduleIds !== undefined || dto.role !== undefined) {
+    if (storeIds !== undefined || moduleAccessRestricted !== undefined || dto.role !== undefined) {
       await this.storeAccess.refreshRealtimeRooms(tenantId, updated.id, updated.userId, updated.role);
     }
 
@@ -341,6 +358,7 @@ function toMemberWithUser(member: PrismaMemberWithUser): MemberWithUser {
     role: member.role,
     active: member.active,
     storeIds: member.storeAccess.map((link) => link.storeId),
+    moduleAccessRestricted: member.moduleAccessRestricted || member.moduleAccess.length > 0,
     moduleKeys: member.moduleAccess.map((link) => link.module.key),
   };
 }

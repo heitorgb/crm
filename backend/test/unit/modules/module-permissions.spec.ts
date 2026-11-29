@@ -22,7 +22,7 @@ function createService() {
       ]),
       findUnique: vi.fn(),
     },
-    tenantUserModule: { findMany: vi.fn().mockResolvedValue([]) },
+    tenantUser: { findUnique: vi.fn().mockResolvedValue({ moduleAccessRestricted: false, moduleAccess: [] }) },
   };
   return { service: new ModulesService(prisma as unknown as PrismaService), prisma };
 }
@@ -37,22 +37,28 @@ describe('ModulesService member permissions', () => {
       .resolves.toEqual(['attendance', 'crm', 'deliveries', 'internal']);
     await expect(service.listAvailableKeysForMember(member))
       .resolves.toEqual(['attendance', 'crm', 'deliveries', 'internal']);
-    expect(prisma.tenantUserModule.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.tenantUser.findUnique).toHaveBeenCalledTimes(1);
   });
 
   it('limits a member with grants to those modules, keeping internal modules available', async () => {
     const { service, prisma } = createService();
-    prisma.tenantUserModule.findMany.mockResolvedValue([{ module: { key: 'deliveries' } }, { module: { key: 'webhooks' } }]);
+    prisma.tenantUser.findUnique.mockResolvedValue({
+      moduleAccessRestricted: true,
+      moduleAccess: [{ module: { key: 'deliveries' } }, { module: { key: 'webhooks' } }],
+    });
 
     await expect(service.listAvailableKeysForMember(member)).resolves.toEqual(['deliveries', 'internal']);
-    expect(prisma.tenantUserModule.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { tenantId: 'tenant-1', tenantUserId: 'member-1' },
+    expect(prisma.tenantUser.findUnique).toHaveBeenCalledWith(expect.objectContaining({
+      where: { tenantId_id: { tenantId: 'tenant-1', id: 'member-1' } },
     }));
   });
 
   it('checks a single module against the member grants', async () => {
     const { service, prisma } = createService();
-    prisma.tenantUserModule.findMany.mockResolvedValue([{ module: { key: 'deliveries' } }]);
+    prisma.tenantUser.findUnique.mockResolvedValue({
+      moduleAccessRestricted: true,
+      moduleAccess: [{ module: { key: 'deliveries' } }],
+    });
 
     await expect(service.isAllowedForMember(member, 'deliveries')).resolves.toBe(true);
 

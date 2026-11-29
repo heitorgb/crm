@@ -11,7 +11,7 @@ const highlights = [
 
 export function LandingHero() {
   const session = useAuthStore((state) => state.session);
-  const loginHref = session ? '/atendimento/conversas' : '/login';
+  const loginHref = session ? '/inicio' : '/login';
 
   return (
     <section className="relative px-4 pb-20 pt-14 sm:px-6 lg:px-8 lg:pb-28 lg:pt-20">

@@ -9,34 +9,52 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
-import type { WhatsAppConnectionTicket, WhatsAppInstance } from '@/types/whatsapp';
+import type { WhatsAppConnectionTicket, WhatsAppHistorySync, WhatsAppInstance } from '@/types/whatsapp';
+import { HistorySyncProgress } from './history-sync-progress';
 import { useWhatsAppInstanceStatus } from './queries';
 
 interface ConnectDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   instance: WhatsAppInstance | null;
+  historySync?: WhatsAppHistorySync;
   ticket: WhatsAppConnectionTicket | null;
   regenerating: boolean;
   onRegenerate: () => void;
 }
 
+const historySyncMessage = {
+  IDLE: 'Aguardando o início da sincronização das mensagens…',
+  SYNCING: 'Sincronizando mensagens…',
+  COMPLETED: 'Sincronização das mensagens concluída.',
+  FAILED: 'Não foi possível confirmar a sincronização das mensagens.',
+} satisfies Record<WhatsAppHistorySync['status'], string>;
+
 export function ConnectDialog({
   open,
   onOpenChange,
   instance,
+  historySync,
   ticket,
   regenerating,
   onRegenerate,
 }: ConnectDialogProps) {
   const statusQuery = useWhatsAppInstanceStatus(instance?.id, open);
-  const status = statusQuery.data?.status;
+  const status = statusQuery.data?.status ?? ticket?.status;
   const reason = statusQuery.data?.reason ?? null;
   const connected = status === 'CONNECTED';
   const refused = status === 'ERROR';
   const expired = status === 'DISCONNECTED' && !statusQuery.isFetching;
   const qrCode = ticket?.qrCodeBase64 ?? null;
   const pairingCode = ticket?.pairingCode ?? ticket?.code ?? null;
+  const sync = historySync ?? instance?.historySync;
+  const previousResult =
+    ticket?.status === 'CONNECTING' &&
+    (sync?.status === 'COMPLETED' || sync?.status === 'FAILED') &&
+    sync.status === instance?.historySync?.status &&
+    sync.updatedAt === instance.historySync.updatedAt;
+  const syncStatus = previousResult ? 'IDLE' : (sync?.status ?? 'IDLE');
+  const syncPending = syncStatus === 'IDLE' || syncStatus === 'SYNCING';
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -44,17 +62,27 @@ export function ConnectDialog({
         <DialogHeader>
           <DialogTitle>Conectar {instance?.name ?? 'WhatsApp'}</DialogTitle>
           <DialogDescription>
-            Abra o WhatsApp no celular, vá em Aparelhos conectados e leia o QR code.
+            {connected
+              ? 'Esta instância já pode receber e enviar mensagens.'
+              : 'Abra o WhatsApp no celular, vá em Aparelhos conectados e leia o QR code.'}
           </DialogDescription>
         </DialogHeader>
 
         {connected ? (
-          <div className="flex flex-col items-center gap-2 py-6 text-center">
+          <div role="status" className="flex flex-col items-center gap-2 py-4 text-center">
             <CheckCircle2 className="size-10 text-success" aria-hidden />
             <p className="text-sm font-medium text-foreground">WhatsApp conectado com sucesso.</p>
-            <p className="text-xs text-muted-foreground">
-              Esta instância já pode receber e enviar mensagens.
-            </p>
+            <div className="mt-2 w-full space-y-2 rounded-md border border-border px-3 py-3 text-left">
+              <p className="text-sm font-medium text-foreground">{historySyncMessage[syncStatus]}</p>
+              {syncPending && (
+                <>
+                  <HistorySyncProgress progress={syncStatus === 'SYNCING' ? (sync?.progress ?? null) : null} />
+                  <p className="text-xs text-muted-foreground">
+                    As mensagens sincronizadas aparecem aos poucos no Atendimento. Você pode fechar esta janela.
+                  </p>
+                </>
+              )}
+            </div>
           </div>
         ) : refused ? (
           <div className="flex flex-col items-center gap-2 py-6 text-center">

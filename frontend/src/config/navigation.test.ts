@@ -94,10 +94,8 @@ describe('visibleNavigation', () => {
     expect(titles(asUser)).not.toContain('Configurações da plataforma');
   });
 
-  it('keeps entries visible while the module list is still loading', () => {
+  it('keeps only general navigation visible while the module list is loading', () => {
     const entries = visibleNavigation({ platformAdmin: false, enabledModules: undefined });
-    expect(titles(entries)).toEqual(
-      expect.arrayContaining(['CRM', 'Oportunidades', 'Etiquetas', 'Conversas', 'Contatos', 'Cobranças', 'Webhooks']),
-    );
+    expect(titles(entries)).toEqual(['Configurações']);
   });
 });

@@ -11,6 +11,8 @@ import {
   Query,
 } from '@nestjs/common';
 import { Roles } from '../auth/decorators/auth.decorators.js';
+import { MODULE_KEYS } from '../modules/modules.constants.js';
+import { RequireModule } from '../modules/require-module.decorator.js';
 import { CustomersService } from './customers.service.js';
 import {
   CreateCustomerDto,
@@ -19,6 +21,7 @@ import {
 } from './dto/customer.dto.js';
 
 @Controller('customers')
+@RequireModule(MODULE_KEYS.CONTACTS)
 export class CustomersController {
   constructor(private readonly customers: CustomersService) {}
 

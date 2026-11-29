@@ -14,6 +14,7 @@ export interface Member {
   role: Role;
   active: boolean;
   storeIds: string[];
+  moduleAccessRestricted: boolean;
   moduleKeys: string[];
 }
 
@@ -28,5 +29,6 @@ export interface UpdateMemberInput {
   role?: Role;
   active?: boolean;
   storeIds?: string[];
+  moduleAccessRestricted?: boolean;
   moduleKeys?: string[];
 }

@@ -47,7 +47,7 @@ export function SettingsPage() {
   const role = useAuthStore((state) => state.session?.role);
   const canManage = role === 'OWNER' || role === 'ADMIN';
   const enabledModules = useEnabledModules().data;
-  const deliveriesEnabled = !enabledModules || enabledModules.includes(MODULE_KEYS.DELIVERIES);
+  const deliveriesEnabled = enabledModules?.includes(MODULE_KEYS.DELIVERIES) === true;
 
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get('tab');

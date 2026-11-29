@@ -121,6 +121,18 @@ export class ConversationsService {
 
     if (query.status) where.status = query.status;
     if (query.whatsappInstanceId) where.whatsappInstanceId = query.whatsappInstanceId;
+    if (query.storeId) {
+      where.instance = {
+        stores: {
+          some: {
+            id: query.storeId,
+            tenantId,
+            active: true,
+            AND: [this.storeAccess.storeFilter(scope)],
+          },
+        },
+      };
+    }
     if (query.contactId) where.contactId = query.contactId;
     if (query.customerId) where.customerId = query.customerId;
     where.isArchived = query.archived ?? false;
@@ -462,6 +474,16 @@ export class ConversationsService {
     }
 
     return this.findOne(id);
+  }
+
+  async listStores() {
+    const { tenantId } = this.tenantContext.requireContext();
+    const scope = await this.storeAccess.current();
+    return this.prisma.store.findMany({
+      where: { tenantId, active: true, instance: { tenantId }, ...this.storeAccess.storeFilter(scope) },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      select: { id: true, name: true, whatsappInstanceId: true },
+    });
   }
 
   /** Total inbound messages still unread across the tenant inbox (archived excluded). */

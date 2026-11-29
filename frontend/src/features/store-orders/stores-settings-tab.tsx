@@ -9,6 +9,7 @@ import { Label } from '@/components/ui/label';
 import { StoreLogo } from './store-logo';
 import { DeliveryCardsSettings } from './delivery-cards-settings';
 import { useWhatsAppInstances } from '@/features/whatsapp/queries';
+import { attendanceKeys } from '@/features/attendance/queries';
 
 type Mode = 'AUTOMATIC' | 'MANUAL';
 type Store = { id: string; name: string; externalCode: string; deliveryConfirmationMode: Mode; whatsappInstanceId: string | null; separationReminderMinutes: number | null; active: boolean; logoUpdatedAt: string | null };
@@ -43,6 +44,8 @@ export function StoresSettingsTab({ canManage }: { canManage: boolean }) {
     await Promise.all([
       client.invalidateQueries({ queryKey: ['store-orders', 'manage-stores'] }),
       client.invalidateQueries({ queryKey: ['store-orders', 'stores'] }),
+      client.invalidateQueries({ queryKey: attendanceKeys.stores }),
+      client.invalidateQueries({ queryKey: attendanceKeys.conversationLists }),
     ]);
   };
   const create = useMutation({

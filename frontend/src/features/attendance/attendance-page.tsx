@@ -21,6 +21,7 @@ import {
   useConversation,
   useConversationHistoryMessages,
   useConversationMessages,
+  useConversationStores,
   useConversations,
   useDeleteConversation,
   useMarkConversationRead,
@@ -56,10 +57,12 @@ export function AttendancePage() {
   const search = useAttendanceViewStore((state) => state.search);
   const status = useAttendanceViewStore((state) => state.status);
   const instanceId = useAttendanceViewStore((state) => state.instanceId);
+  const requestedStoreId = useAttendanceViewStore((state) => state.storeId);
   const archivedView = useAttendanceViewStore((state) => state.archivedView);
   const setSearch = useAttendanceViewStore((state) => state.setSearch);
   const setStatus = useAttendanceViewStore((state) => state.setStatus);
   const setInstanceId = useAttendanceViewStore((state) => state.setInstanceId);
+  const setStoreId = useAttendanceViewStore((state) => state.setStoreId);
   const setArchivedView = useAttendanceViewStore((state) => state.setArchivedView);
   const photoComposerOpen = useAttendanceViewStore((state) => state.photoComposerOpen);
   const closePhotoComposer = useAttendanceViewStore((state) => state.closePhotoComposer);
@@ -76,11 +79,17 @@ export function AttendancePage() {
   // Socket events are the primary update path; this fallback catches a missed
   // completion event without making the attendance screen depend on polling.
   const instancesQuery = useWhatsAppInstances({ perPage: 100 }, { refetchInterval: 60_000 });
+  const storesQuery = useConversationStores();
+  const stores = storesQuery.data ?? [];
+  const selectedStore = stores.find((store) => store.id === requestedStoreId);
+  const storeId = storesQuery.data && !selectedStore ? 'ALL' : requestedStoreId;
+  const instances = instancesQuery.data?.data ?? [];
   const conversationsQuery = useConversations({
     perPage: 50,
     search: search || undefined,
     status: status === 'ALL' ? undefined : status,
     whatsappInstanceId: instanceId === 'ALL' ? undefined : instanceId,
+    storeId: storeId === 'ALL' ? undefined : storeId,
     archived: archivedView,
   });
   const conversations = conversationsQuery.data?.data ?? [];
@@ -132,7 +141,7 @@ export function AttendancePage() {
     deselectConversation();
   };
 
-  const filterSignature = `${status}|${instanceId}|${archivedView}`;
+  const filterSignature = `${status}|${instanceId}|${storeId}|${archivedView}`;
   const previousFiltersRef = useRef(filterSignature);
 
   useEffect(() => {
@@ -234,7 +243,7 @@ export function AttendancePage() {
       ) : null}
 
       <HistorySyncBanner
-        instances={instancesQuery.data?.data ?? []}
+        instances={storeId === 'ALL' ? instances : instances.filter((instance) => instance.id === selectedStore?.whatsappInstanceId)}
         selectedInstanceId={instanceId}
       />
 
@@ -264,7 +273,13 @@ export function AttendancePage() {
               setInstanceId(value);
               handleDeselect();
             }}
-            instances={instancesQuery.data?.data ?? []}
+            instances={instances}
+            storeId={storeId}
+            stores={stores}
+            storesPending={storesQuery.isPending}
+            storesError={storesQuery.isError}
+            onRetryStores={() => void storesQuery.refetch()}
+            onStoreChange={setStoreId}
             onTogglePin={handleTogglePin}
             pinPendingId={setPinned.isPending ? (setPinned.variables?.id ?? null) : null}
             archived={archivedView}

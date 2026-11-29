@@ -16,6 +16,7 @@ beforeEach(() => {
     search: 'cliente',
     status: 'OPEN',
     instanceId: 'instance-1',
+    storeId: 'store-1',
     archivedView: false,
   });
 });
@@ -28,6 +29,7 @@ afterEach(() => {
     search: '',
     status: 'ALL',
     instanceId: 'ALL',
+    storeId: 'ALL',
     archivedView: false,
   });
 });
@@ -81,6 +83,7 @@ describe('AttendanceMobileOptions', () => {
       search: 'cliente',
       status: 'ALL',
       instanceId: 'ALL',
+      storeId: 'ALL',
       archivedView: false,
     });
   });

@@ -6,6 +6,7 @@ import type {
   ConversationMessage,
   ConversationMessageSearchResult,
   ConversationStatus,
+  ConversationStore,
   LinkPreview,
   MessageTranscription,
 } from '@/types/attendance';
@@ -29,6 +30,7 @@ export interface ListConversationsParams {
   search?: string;
   status?: ConversationStatus;
   whatsappInstanceId?: string;
+  storeId?: string;
   contactId?: string;
   customerId?: string;
   archived?: boolean;
@@ -43,11 +45,14 @@ export const attendanceService = {
         search: params.search,
         status: params.status,
         whatsappInstanceId: params.whatsappInstanceId,
+        storeId: params.storeId,
         contactId: params.contactId,
         customerId: params.customerId,
         archived: params.archived,
       })}`,
     ),
+
+  listStores: () => apiRequest<ConversationStore[]>('/conversations/stores'),
 
   getConversation: (id: string) => apiRequest<Conversation>(`/conversations/${id}`),
 

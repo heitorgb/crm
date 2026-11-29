@@ -3,9 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { MODULE_KEYS } from '@/types/modules';
 
 vi.mock('@/features/modules/queries', () => ({
-  useEnabledModules: () => ({ data: undefined }),
+  useEnabledModules: () => ({ data: Object.values(MODULE_KEYS) }),
 }));
 
 import { useUiStore } from '@/stores/ui-store';

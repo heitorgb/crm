@@ -60,7 +60,7 @@ export function Sidebar({
       <SidebarGroup
         key="group-configuracoes"
         group={{ ...settingsNavigation, items: settingsNavigation.items.filter((item) =>
-          !item.moduleKey || !enabledModules || enabledModules.includes(item.moduleKey)) }}
+          !item.moduleKey || enabledModules?.includes(item.moduleKey)) }}
         collapsed={collapsed}
         onNavigate={onNavigate}
       />

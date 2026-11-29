@@ -74,6 +74,62 @@ describe('Store-restricted member access (integration)', () => {
     expect(ownerConversations.json().data).toHaveLength(2);
   });
 
+  it('lists and filters conversation stores within the current member scope', async () => {
+    const mine = await seedStoreWithConversation(owner.tenantId, 'Loja A');
+    const theirs = await seedStoreWithConversation(owner.tenantId, 'Loja B');
+    const foreign = await seedStoreWithConversation(otherOwner.tenantId, 'Loja externa');
+    const shared = await prisma.store.create({
+      data: { tenantId: owner.tenantId, name: 'Loja C', externalCode: randomUUID(), whatsappInstanceId: mine.instance.id },
+    });
+    await prisma.store.create({
+      data: { tenantId: owner.tenantId, name: 'Sem WhatsApp', externalCode: randomUUID() },
+    });
+    const archived = await prisma.conversation.create({
+      data: {
+        tenantId: owner.tenantId,
+        whatsappInstanceId: mine.instance.id,
+        externalContactId: '5511945357654@s.whatsapp.net',
+        isArchived: true,
+      },
+    });
+    const linked = await app.inject({ method: 'PATCH', url: `/api/members/${clerk.membershipId}`,
+      headers: authHeaders(owner), payload: { storeIds: [mine.store.id] } });
+    expect(linked.statusCode).toBe(200);
+
+    const listStores = (member: SeededTenant) =>
+      app.inject({ method: 'GET', url: '/api/conversations/stores', headers: authHeaders(member) });
+    const ownerStores = await listStores(owner);
+    expect(ownerStores.statusCode).toBe(200);
+    expect(ownerStores.json()).toEqual([
+      { id: mine.store.id, name: 'Loja A', whatsappInstanceId: mine.instance.id },
+      { id: theirs.store.id, name: 'Loja B', whatsappInstanceId: theirs.instance.id },
+      { id: shared.id, name: 'Loja C', whatsappInstanceId: mine.instance.id },
+    ]);
+    const clerkStores = await listStores(clerk);
+    expect(clerkStores.statusCode).toBe(200);
+    expect(clerkStores.json()).toEqual([
+      { id: mine.store.id, name: 'Loja A', whatsappInstanceId: mine.instance.id },
+    ]);
+
+    const listConversations = (member: SeededTenant, query: string) =>
+      app.inject({ method: 'GET', url: `/api/conversations?${query}`, headers: authHeaders(member) });
+    const filtered = await listConversations(owner, `storeId=${theirs.store.id}&perPage=1`);
+    expect(filtered.statusCode).toBe(200);
+    expect(filtered.json()).toMatchObject({ data: [{ id: theirs.conversation.id }], meta: { total: 1 } });
+    expect((await listConversations(clerk, `storeId=${mine.store.id}`)).json().data)
+      .toMatchObject([{ id: mine.conversation.id }]);
+    expect((await listConversations(clerk, `storeId=${mine.store.id}&archived=true`)).json().data)
+      .toMatchObject([{ id: archived.id }]);
+
+    for (const storeId of [theirs.store.id, shared.id, foreign.store.id]) {
+      const denied = await listConversations(clerk, `storeId=${storeId}`);
+      expect(denied.statusCode).toBe(200);
+      expect(denied.json()).toMatchObject({ data: [], meta: { total: 0 } });
+    }
+    expect((await listConversations(owner, `storeId=${mine.store.id}&whatsappInstanceId=${theirs.instance.id}`)).json().data)
+      .toEqual([]);
+  });
+
   it('keeps members without linked stores unrestricted and can lift the restriction', async () => {
     const mine = await seedStoreWithConversation(owner.tenantId, 'Loja A');
     await seedStoreWithConversation(owner.tenantId, 'Loja B');

@@ -307,13 +307,14 @@ model User {
 }
 
 model TenantUser {
-  id        String   @id @default(uuid()) @db.Uuid
-  tenantId  String   @map("tenant_id") @db.Uuid
-  userId    String   @map("user_id") @db.Uuid
-  role      Role
-  active    Boolean  @default(true)
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  id                     String   @id @default(uuid()) @db.Uuid
+  tenantId               String   @map("tenant_id") @db.Uuid
+  userId                 String   @map("user_id") @db.Uuid
+  role                   Role
+  active                 Boolean  @default(true)
+  moduleAccessRestricted Boolean  @default(false) @map("module_access_restricted")
+  createdAt              DateTime @default(now()) @map("created_at")
+  updatedAt              DateTime @updatedAt @map("updated_at")
 
   tenant                  Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   user                    User                 @relation(fields: [userId], references: [id], onDelete: Cascade)

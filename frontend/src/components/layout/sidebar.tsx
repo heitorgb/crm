@@ -1,5 +1,5 @@
 import { createElement, type ReactNode } from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { ChevronDown, ExternalLink, Folder, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import {
   isNavGroup,
@@ -312,11 +312,11 @@ function SidebarLink({
   const isActive = isNavItemActive(item, pathname, search);
 
   const link = (
-    <NavLink
+    <Link
       to={item.to}
-      end
       onClick={onNavigate}
       aria-label={collapsed ? item.title : undefined}
+      aria-current={isActive ? 'page' : undefined}
       className={cn(
         'flex w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 py-2 text-sm font-medium transition-colors',
         collapsed && 'justify-center px-0',
@@ -327,7 +327,7 @@ function SidebarLink({
     >
       <item.icon className="size-4 shrink-0" aria-hidden="true" />
       {!collapsed ? <span className="min-w-0 truncate">{item.title}</span> : null}
-    </NavLink>
+    </Link>
   );
 
   if (!collapsed) {
@@ -348,12 +348,18 @@ function isNavItemActive(item: NavItem, pathname: string, search: string): boole
     return false;
   }
 
-  const desiredTab = new URLSearchParams(itemSearch).get('tab');
+  const desiredParams = new URLSearchParams(itemSearch);
+  const currentParams = new URLSearchParams(search);
+  if (itemPath === '/entregas') {
+    return (desiredParams.get('novo') === '1') === (currentParams.get('novo') === '1');
+  }
+
+  const desiredTab = desiredParams.get('tab');
   if (!desiredTab && itemPath !== '/configuracoes') {
     return true;
   }
 
-  const currentTab = new URLSearchParams(search).get('tab');
+  const currentTab = currentParams.get('tab');
   if (desiredTab) {
     return currentTab === desiredTab;
   }

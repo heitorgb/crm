@@ -481,6 +481,7 @@ model Store {
   deliveryConfirmationMode DeliveryConfirmationMode @default(AUTOMATIC) @map("delivery_confirmation_mode")
   whatsappInstanceId       String?                  @map("whatsapp_instance_id") @db.Uuid
   separationReminderMinutes Int?                    @map("separation_reminder_minutes")
+  separationReminderWhatsAppRecipients String[]    @default([]) @map("separation_reminder_whatsapp_recipients")
   active                   Boolean                  @default(true)
   createdAt                DateTime                 @default(now()) @map("created_at")
   updatedAt                DateTime                 @updatedAt @map("updated_at")
@@ -522,6 +523,7 @@ model StoreOrder {
   store         Store                    @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
   contact       Contact?                 @relation(fields: [tenantId, contactId], references: [tenantId, id], onDelete: Restrict)
   statusChanges StoreOrderStatusChange[]
+  whatsappReminders StoreOrderWhatsAppReminder[]
 
   @@unique([tenantId, id])
   @@unique([storeId, externalOrderId])
@@ -529,6 +531,20 @@ model StoreOrder {
   @@index([tenantId, status, deliveryDueAt])
   @@index([tenantId, contactId])
   @@map("store_orders")
+}
+
+model StoreOrderWhatsAppReminder {
+  tenantId      String    @map("tenant_id") @db.Uuid
+  orderId       String    @map("order_id") @db.Uuid
+  recipient     String
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime? @map("next_attempt_at")
+  sentAt        DateTime? @map("sent_at")
+
+  order StoreOrder @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Cascade)
+
+  @@id([tenantId, orderId, recipient])
+  @@map("store_order_whatsapp_reminders")
 }
 
 model StoreOrderStatusChange {

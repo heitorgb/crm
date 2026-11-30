@@ -194,6 +194,26 @@ describe('Sidebar', () => {
     expect(organization?.classList.contains('bg-sidebar-accent')).toBe(false);
   });
 
+  it('highlights only the current deliveries option when navigating between them', () => {
+    useUiStore.setState({ expandedNavGroups: { entregas: true } });
+    renderSidebar({ collapsed: false, initialEntries: ['/entregas'] });
+
+    const overview = screen.getByRole('link', { name: 'Acompanhamento' });
+    const newOrder = screen.getByRole('link', { name: 'Novo pedido' });
+
+    expect(overview.classList.contains('bg-sidebar-accent')).toBe(true);
+    expect(overview.getAttribute('aria-current')).toBe('page');
+    expect(newOrder.classList.contains('bg-sidebar-accent')).toBe(false);
+    expect(newOrder.hasAttribute('aria-current')).toBe(false);
+
+    fireEvent.click(newOrder);
+
+    expect(overview.classList.contains('bg-sidebar-accent')).toBe(false);
+    expect(overview.hasAttribute('aria-current')).toBe(false);
+    expect(newOrder.classList.contains('bg-sidebar-accent')).toBe(true);
+    expect(newOrder.getAttribute('aria-current')).toBe('page');
+  });
+
   it('closes the mobile menu after selecting a settings option', () => {
     const onNavigate = vi.fn();
     renderSidebar({

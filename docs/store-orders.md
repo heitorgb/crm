@@ -166,7 +166,49 @@ Novos pedidos e mudanças de status emitem `store-order.updated` apenas à sala 
 tenant no realtime. A tela invalida sua lista ao receber o evento ou reconectar e
 consulta novamente a cada 30 segundos para recuperar eventos perdidos.
 
-O botão "Novo pedido" exige loja, contato do tenant, WhatsApp conectado e texto.
+### Lembrete de separação
+
+Em **Configurações → Lojas**, administradores podem definir um prazo de 5 a 1.440 minutos
+desde a aprovação. A verificação a cada minuto marca como **Atrasado** os pedidos ainda
+em **Pendente separação** ou **Separando** e tenta enviar o push aos aparelhos elegíveis.
+O WhatsApp usa esse mesmo prazo como intervalo entre avisos. Com 5 minutos configurados, por exemplo,
+o primeiro aviso é devido após 5 minutos da aprovação e o próximo após 5 minutos do último envio,
+enquanto o pedido ainda estiver em **Pendente separação** ou **Separando**. O prazo em branco
+desativa o lembrete para a loja.
+
+Para enviar também pelo WhatsApp, vincule uma instância conectada à loja. Em **Destinatários do lembrete
+por WhatsApp**, abra **Escolher contatos**, busque por nome ou telefone, marque até 20 contatos e clique
+em **Salvar destinatários**. A lista vem da agenda do WhatsApp vinculado à loja e mostra contatos individuais
+com número discável. A API valida novas escolhas na agenda da instância. Somente administradores com acesso
+ao módulo podem consultar a agenda do lembrete (`GET /api/store-orders/stores/:storeId/reminder-contacts`)
+e editar os destinatários. Destinatários já salvos podem ser removidos mesmo com a instância desconectada.
+Ao trocar o WhatsApp vinculado, selecione os destinatários na agenda da nova instância.
+Por verificação, cada destinatário recebe um resumo dos pedidos atrasados naquela loja cujo envio ainda está pendente,
+com o número, o nome do contato vinculado quando houver e o tempo de espera de até 20 pedidos.
+O tempo aparece em dias, horas e minutos conforme a duração
+(por exemplo, `24 dias, 22 h e 27 min`). O resumo inclui o link para Entregas quando `APP_URL`
+está configurada com a URL pública do frontend. Salvar a lista vazia desativa o envio pelo WhatsApp.
+
+O envio usa a instância ativa e conectada da própria loja. O último envio aceito pela Evolution é
+gravado por pedido e destinatário. Uma instância desconectada deixa o envio pendente até reconectar.
+Uma falha da Evolution gera nova tentativa para o destinatário afetado após pelo menos um minuto.
+Após três falhas no mesmo aviso, o serviço aguarda o intervalo configurado antes de tentar de novo,
+desde que o pedido continue em separação. Quando a resposta do provedor se perde após aceitar a
+mensagem, a nova tentativa pode duplicar o aviso para aquele destinatário.
+
+A migration `20261130120000_store_separation_reminder_whatsapp` começa com uma lista vazia nas lojas existentes.
+A migration `20261130130000_store_order_whatsapp_reminder_delivery` acrescenta o histórico por
+destinatário. Na primeira execução após essa atualização, pedidos atrasados ainda em separação entram
+na fila de envio dos destinatários configurados. O histórico anterior do selo não informa se houve
+envio por WhatsApp.
+
+### Pedido manual e detalhe
+
+No celular, o botão "Novo pedido" fica abaixo do título. O menu lateral destaca
+"Acompanhamento" na listagem e "Novo pedido" enquanto o formulário está aberto
+em `/entregas?novo=1`.
+
+O formulário exige loja, contato do tenant, WhatsApp conectado e texto.
 No celular, o formulário fica dentro da altura visível e rola internamente quando
 necessário, mantendo a ação de envio acessível.
 O CRM inicia ou retoma a conversa com o contato, envia o texto pelo WhatsApp e

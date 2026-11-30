@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, Clock3, MapPin, Plus, Search } from 'lucide-react';
 import { ContactPicker } from '@/features/contacts/contact-picker';
@@ -103,14 +103,11 @@ export function StoreOrdersPage() {
   const queryClient = useQueryClient();
   const { socket } = useRealtime();
   const tenantId = useAuthStore((state) => state.session?.tenant.id);
-  const navigate = useNavigate();
-  const { search: locationSearch } = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const manualOpen = searchParams.get('novo') === '1';
   const [storeId, setStoreId] = useState('all');
   const [group, setGroup] = useState('all');
   const [search, setSearch] = useState('');
-  const [manualOpen, setManualOpen] = useState(
-    () => new URLSearchParams(locationSearch).get('novo') === '1',
-  );
   const [selected, setSelected] = useState<Order | null>(null);
   const [formStoreId, setFormStoreId] = useState('');
   const [contactId, setContactId] = useState('');
@@ -142,11 +139,16 @@ export function StoreOrdersPage() {
     queryFn: () => apiRequest<OrderDetail>(`/store-orders/${selected!.id}`),
     enabled: selected !== null,
   });
-  useEffect(() => {
-    if (new URLSearchParams(locationSearch).get('novo') === '1') {
-      navigate('/entregas', { replace: true });
-    }
-  }, [locationSearch, navigate]);
+  function setManualOpen(open: boolean) {
+    setSearchParams((params) => {
+      if (open) {
+        params.set('novo', '1');
+      } else {
+        params.delete('novo');
+      }
+      return params;
+    }, { replace: !open });
+  }
 
   useEffect(() => {
     if (!socket) return;
@@ -176,11 +178,11 @@ export function StoreOrdersPage() {
       }
       return apiRequest('/store-orders/manual', { method: 'POST', body: { requestId: manualRequestId.current, storeId: formStoreId, contactId, orderText: text } });
     },
-    onSuccess: async () => {
-      setManualOpen(false); setFormStoreId(''); setContactId(''); setOrderText(''); setWhatsappInstanceId(''); setError('');
+    onSuccess: () => {
+      setFormStoreId(''); setContactId(''); setOrderText(''); setWhatsappInstanceId(''); setError('');
       messageSentRef.current = false; setMessageSent(false);
       manualRequestId.current = crypto.randomUUID();
-      await queryClient.invalidateQueries({ queryKey: ['store-orders', 'list'] });
+      void queryClient.invalidateQueries({ queryKey: ['store-orders', 'list'] });
     },
     onError: (cause: Error) => setError(messageSentRef.current
       ? `Mensagem enviada, mas o pedido não foi salvo: ${cause.message}. Tente salvar novamente; a mensagem não será reenviada.`
@@ -215,20 +217,20 @@ export function StoreOrdersPage() {
   const visible = (orders.data?.data ?? []).filter((order) =>
     activeGroup === 'all' || groups.find((item) => item.key === activeGroup)?.statuses.some((status) => status === order.status));
 
-  return <div className="mx-auto max-w-5xl space-y-5 p-4 pb-24 sm:p-6">
-    <div className="flex items-center justify-between gap-4">
-      <div><p className="text-sm text-muted-foreground">Operação das lojas</p><h1 className="text-3xl font-semibold">Acompanhamento</h1></div>
-      <Button onClick={() => { setError(''); setManualOpen(true); }} aria-label="Criar pedido manual"><Plus className="mr-2 size-4"/> Novo pedido</Button>
+  return <div className="mx-auto max-w-5xl space-y-5 sm:p-6">
+    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+      <div><p className="text-sm text-muted-foreground">Operação das lojas</p><h1 className="text-2xl font-semibold sm:text-3xl">Acompanhamento</h1></div>
+      <Button onClick={() => { setError(''); setManualOpen(true); }} aria-label="Criar pedido manual" className="w-full shrink-0 sm:w-auto"><Plus className="size-4"/> Novo pedido</Button>
     </div>
     <div className="flex gap-2 overflow-x-auto pb-1">
-      <Button variant={storeId === 'all' ? 'default' : 'outline'} onClick={() => setStoreId('all')}>Todas as lojas</Button>
+      <Button variant={storeId === 'all' ? 'default' : 'outline'} onClick={() => setStoreId('all')} className="shrink-0">Todas as lojas</Button>
       {(stores.data ?? []).map((store) => <Button key={store.id} variant={storeId === store.id ? 'default' : 'outline'} onClick={() => setStoreId(store.id)} className="shrink-0"><StoreLogo key={store.logoUpdatedAt ?? 'empty'} store={store} className="mr-2 size-7 text-[10px]"/>{store.name}</Button>)}
     </div>
     <label className="relative block"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"/><Input className="pl-10" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar pedido ou cliente"/></label>
-    <div className="grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] gap-3">
+    <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-3 sm:grid-cols-[repeat(auto-fit,minmax(9rem,1fr))]">
       {visibleGroups.map((item) => {
         const count = item.statuses.reduce((sum, status) => sum + (orders.data?.counts[status] ?? 0), 0);
-        return <button key={item.key} type="button" aria-label={`${item.label}: ${count} pedido${count === 1 ? '' : 's'}`} onClick={() => setGroup(activeGroup === item.key ? 'all' : item.key)} className={`${item.color} rounded-xl border-2 p-4 text-left text-white shadow-sm transition hover:brightness-110 ${activeGroup === item.key ? 'border-white ring-2 ring-primary' : 'border-transparent'}`}>
+        return <button key={item.key} type="button" aria-label={`${item.label}: ${count} pedido${count === 1 ? '' : 's'}`} onClick={() => setGroup(activeGroup === item.key ? 'all' : item.key)} className={`${item.color} break-words rounded-xl border-2 p-3 text-left text-white shadow-sm transition hover:brightness-110 sm:p-4 ${activeGroup === item.key ? 'border-white ring-2 ring-primary' : 'border-transparent'}`}>
           <span className="block text-sm font-semibold uppercase sm:text-base">{item.label}</span><strong className="text-2xl">{count}</strong><span className="ml-2 text-xs">pedido{count === 1 ? '' : 's'}</span>
         </button>;
       })}
@@ -238,14 +240,18 @@ export function StoreOrdersPage() {
       <div className="max-h-[60vh] space-y-2 overflow-y-auto pr-1 scrollbar-thin">{visible.map((order) => <button key={order.id} type="button" onClick={() => { setError(''); setSelected(order); }} className="flex w-full items-center gap-3 rounded-xl border bg-card p-4 text-left shadow-sm transition hover:bg-surface-hover">
         <StoreLogo key={order.store.logoUpdatedAt ?? 'empty'} store={order.store} />
         <span className="min-w-0 flex-1"><span className="flex flex-wrap items-center gap-2"><strong className="truncate text-base">{order.contact?.name ?? order.customerName ?? `Pedido ${order.externalOrderId}`}</strong><span className={`${statusBackground[order.status]} rounded px-2 py-0.5 text-xs font-semibold text-white`}>{labels[order.status]}</span>{isSeparationLate(order) && <span className="rounded bg-red-700 px-2 py-0.5 text-xs font-semibold text-white">Atrasado</span>}</span>
-          <span className="block text-xs text-muted-foreground">{order.store.name} · {order.externalOrderId.startsWith('manual:') ? 'Manual' : `#${order.externalOrderId}`}</span>
-          {order.contact?.address && <span className="mt-1 flex items-center gap-1 truncate text-xs text-muted-foreground"><MapPin className="size-3"/>{order.contact.address}</span>}</span>
+          <span className="block truncate text-xs text-muted-foreground">{order.store.name} · {order.externalOrderId.startsWith('manual:') ? 'Manual' : `#${order.externalOrderId}`}</span>
+          {order.contact?.address && <span className="mt-1 flex items-center gap-1 text-xs text-muted-foreground"><MapPin className="size-3 shrink-0"/><span className="truncate">{order.contact.address}</span></span>}</span>
         <ArrowRight className="size-4 shrink-0 text-muted-foreground"/>
       </button>)}</div>}
     {orders.data?.data.length === 200 && <p className="text-center text-xs text-muted-foreground">Exibindo os 200 pedidos mais recentes.</p>}
 
     <Dialog open={manualOpen} onOpenChange={setManualOpen}><DialogContent className="max-h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] overflow-y-auto overscroll-contain p-4 sm:max-h-[85vh] sm:p-5"><DialogHeader><DialogTitle>Novo pedido manual</DialogTitle></DialogHeader>
-      <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); setError(''); create.mutate(); }}>
+      <form className="space-y-4" onSubmit={(event) => {
+        event.preventDefault();
+        setError('');
+        create.mutate(undefined, { onSuccess: () => setManualOpen(false) });
+      }}>
         <div className="space-y-2"><Label htmlFor="manual-store">Loja</Label><select id="manual-store" required value={formStoreId} disabled={messageSent || create.isPending} onChange={(event) => { const id = event.target.value; setFormStoreId(id); const linked = stores.data?.find((s) => s.id === id)?.whatsappInstanceId; if (linked) setWhatsappInstanceId(linked); }} className="h-10 w-full rounded-md border bg-background px-3 text-sm"><option value="">Selecione a loja</option>{(stores.data ?? []).map((store) => <option key={store.id} value={store.id}>{store.name}</option>)}</select></div>
         <div className="space-y-2"><Label htmlFor="manual-contact">Contato</Label><ContactPicker id="manual-contact" value={contactId} onValueChange={setContactId} disabled={messageSent || create.isPending}/></div>
         <div className="space-y-2"><Label htmlFor="manual-whatsapp">Enviar pelo WhatsApp</Label><select id="manual-whatsapp" required value={selectedInstanceId} disabled={messageSent || create.isPending} onChange={(event) => setWhatsappInstanceId(event.target.value)} className="h-10 w-full rounded-md border bg-background px-3 text-sm"><option value="">Selecione um WhatsApp conectado</option>{connectedInstances.map((instance) => <option key={instance.id} value={instance.id}>{instance.name}</option>)}</select>{connectedInstances.length === 0 && <p className="text-xs text-muted-foreground">Conecte um WhatsApp em Configurações para enviar a mensagem.</p>}</div>

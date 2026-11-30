@@ -1,4 +1,4 @@
-import { ArrayMaxSize, ArrayUnique, IsArray, IsEnum, IsISO8601, IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, ArrayUnique, IsArray, IsEnum, IsISO8601, IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 import { DeliveryConfirmationMode, StoreOrderStatus } from '@prisma/client';
 import { IsBoolean } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -73,6 +73,13 @@ export class UpdateStoreDto {
   @Min(5)
   @Max(1440)
   separationReminderMinutes?: number | null;
+
+  @ValidateIf((_dto: UpdateStoreDto, value: unknown) => value !== undefined)
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  @MaxLength(32, { each: true })
+  separationReminderWhatsAppRecipients?: string[];
 }
 
 export class ApprovedOrderDto {

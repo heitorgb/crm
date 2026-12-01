@@ -1,6 +1,5 @@
 import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import type { StoreOrderStatus } from '@prisma/client';
 import type { Env } from '../../config/env.validation.js';
 import type { TenantContext } from '../../common/tenant-context/tenant-context.types.js';
 import { TenantContextService } from '../../common/tenant-context/tenant-context.service.js';
@@ -11,11 +10,11 @@ import { JOB_NAMES, JOB_QUEUE, type JobQueue } from '../../infrastructure/queue/
 import { MODULE_KEYS } from '../modules/modules.constants.js';
 import { ModulesService } from '../modules/modules.service.js';
 import { hasFullStoreAccess } from '../store-access/store-access.service.js';
+import { StoreOrderWhatsAppReminderService, UNSEPARATED_STATUSES } from './store-order-whatsapp-reminder.service.js';
 
 const SCAN_INTERVAL_MS = 60_000;
 const SYSTEM_USER_ID = '00000000-0000-4000-8000-000000000001';
 const SYSTEM_MEMBERSHIP_ID = '00000000-0000-4000-8000-000000000002';
-const UNSEPARATED_STATUSES: StoreOrderStatus[] = ['PENDENTE_SEPARACAO', 'SEPARANDO'];
 const REMINDER_BATCH_SIZE = 100;
 
 interface SeparationReminder {
@@ -37,6 +36,7 @@ export class StoreOrderDeliverySchedulerService implements OnModuleInit {
     private readonly config: ConfigService<Env, true>,
     @Inject(JOB_QUEUE) private readonly queue: JobQueue,
     private readonly fcm: FcmClient,
+    private readonly whatsAppReminders: StoreOrderWhatsAppReminderService,
   ) {}
 
   onModuleInit(): void {
@@ -93,7 +93,10 @@ export class StoreOrderDeliverySchedulerService implements OnModuleInit {
   private async remindUnseparated(tenantId: string, now: Date): Promise<void> {
     const stores = await this.prisma.store.findMany({
       where: { tenantId, active: true, separationReminderMinutes: { not: null } },
-      select: { id: true, name: true, separationReminderMinutes: true },
+      select: {
+        id: true, name: true, separationReminderMinutes: true,
+        whatsappInstanceId: true, separationReminderWhatsAppRecipients: true,
+      },
     });
     const reminders: SeparationReminder[] = [];
     for (const store of stores) {
@@ -123,7 +126,14 @@ export class StoreOrderDeliverySchedulerService implements OnModuleInit {
         });
       }
     }
-    if (reminders.length > 0) await this.pushReminders(tenantId, reminders);
+    const results = await Promise.allSettled([
+      ...(reminders.length > 0 ? [this.pushReminders(tenantId, reminders)] : []),
+      ...stores.map((store) => this.whatsAppReminders.sendDue(tenantId, store, now)),
+    ]);
+    const failures = results.filter((result) => result.status === 'rejected').length;
+    if (failures > 0) {
+      this.logger.warn('store-order.separation-reminder.processing-failed', { tenantId, failures });
+    }
   }
 
   private async pushReminders(tenantId: string, reminders: SeparationReminder[]): Promise<void> {

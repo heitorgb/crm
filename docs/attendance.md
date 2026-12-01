@@ -179,6 +179,12 @@ Em **Configurações → WhatsApp** (`/configuracoes?tab=whatsapp`):
    A Evolution rotaciona o QR a cada ~45 s; cada `QRCODE_UPDATED` substitui a imagem exibida em
    tempo real. O QR fica apenas em memória (nunca no banco nem nos logs) e é enviado somente à sala
    `tenant:{tenantId}:admin`.
+   Assim que a conexão é confirmada, o diálogo mostra **WhatsApp conectado com sucesso** e
+   acompanha a sincronização das mensagens. A barra fica indeterminada até o WhatsApp informar
+   um percentual. Enquanto o diálogo está aberto, a lista de instâncias
+   também é atualizada a cada cinco segundos para acompanhar o progresso quando o realtime
+   estiver indisponível. O banner do Atendimento acompanha a sincronização em andamento após
+   fechar o diálogo.
 4. O **webhook é configurado automaticamente** (eventos `MESSAGES_UPSERT`, `MESSAGES_UPDATE`,
    `MESSAGES_EDITED`, `CONTACTS_UPSERT`, `CONTACTS_UPDATE`, `CHATS_SET`, `CHATS_UPSERT`,
    `CHATS_UPDATE`, `GROUPS_UPSERT`, `GROUP_UPDATE`, `GROUP_PARTICIPANTS_UPDATE`,
@@ -259,6 +265,9 @@ Em **Configurações → WhatsApp** (`/configuracoes?tab=whatsapp`):
   mensagem amigável sem detalhes internos.
 - A ingestão é deduplicada por `(tenantId, externalMessageId)` e pelo contexto da instância.
   Webhook e backfill podem rodar simultaneamente sem duplicar mensagens.
+- O Atendimento mostra o vídeo principal. Em mensagens novas e na importação de histórico,
+  o CRM reconhece a variante HD vinculada pelo WhatsApp (`HD_VIDEO_DUAL_UPLOAD`) e dispensa
+  o balão adicional, inclusive quando o evento da variante chega primeiro.
 - Mensagens recentes recuperadas do histórico emitem eventos realtime; mensagens antigas são
   persistidas silenciosamente e emitem apenas `conversation.updated`. A importação histórica não
   move `Conversation.lastMessageAt` para trás.
@@ -318,21 +327,22 @@ CRM (sem dependências novas). A tela é **full-bleed**: `MainContent` deixa de 
 `max-width`/padding para essa rota, então ela ocupa 100% da largura e da altura da área de conteúdo
 (sem card externo nem *page header*), com rolagem independente na lista e no histórico.
 
-- **Lista (esquerda)**: busca, filtros por instância e status, avatar, prévia da última mensagem
+- **Lista (esquerda)**: busca, filtros por loja, instância e status, avatar, prévia da última mensagem
   (com remetente em grupos e rótulo "Mídia" quando não há texto), horário relativo (Hoje/Ontem/data)
   e indicadores de status/grupo/instância. Estados de carregamento (skeleton), erro (com retry) e
-  lista vazia (convite para conectar o WhatsApp).
+  lista vazia. O cabeçalho agrupa os ícones de busca, filtros e arquivadas. A busca abre um campo
+  fixo logo abaixo. O ícone de arquivadas alterna entre a caixa de entrada e as arquivadas.
+- **Filtro por loja**: o menu mostra **Todas as lojas** e as lojas ativas com WhatsApp vinculado
+  que o usuário pode acessar. A opção padrão mantém todas as conversas permitidas ao usuário.
+  Cada loja filtra pelo WhatsApp associado. Lojas que compartilham o mesmo número exibem as
+  mesmas conversas. `GET /api/conversations/stores` fornece as opções e o parâmetro `storeId` de
+  `GET /api/conversations` aplica o filtro antes da paginação, junto aos demais filtros.
 - **Layout mobile**: abaixo de `lg`, o cabeçalho do atendimento mostra o avatar do usuário à
   esquerda e, à direita, os botões de câmera e menu (oculto abaixo de `md` com uma conversa aberta;
-  ver "Layout mobile no estilo WhatsApp"). O título "Conversas"/contador e os filtros de
-  instância/status saem da tela inicial; a busca fica logo abaixo do cabeçalho e permanece visível
-  enquanto a lista rola. As abas **Caixa de entrada**/**Arquivadas** ficam na área rolável e saem da
-  tela ao descer, sem exigir a abertura do menu. Filtros
-  de instância/status, limpeza de filtros e limpeza de busca ficam dentro do menu hambúrguer (com a
-  navegação), continuam valendo após fechar o menu e são compartilhados pela store
-  `attendance-view-store`. A configuração de tema não é exibida no menu lateral mobile; o seletor
-  permanece no cabeçalho e em **Configurações → Aparência**, preservando a preferência salva. No
-  desktop o layout e os filtros permanecem como antes.
+  ver "Layout mobile no estilo WhatsApp"). A lista tem o mesmo cabeçalho compacto do desktop.
+  Os atalhos de instância/status, limpeza de filtros e limpeza de busca também ficam no menu
+  hambúrguer e compartilham o estado da lista em `attendance-view-store`. O seletor de tema fica
+  no cabeçalho e em **Configurações → Aparência**, preservando a preferência salva.
 - **Voltar no mobile**: abrir uma conversa registra uma entrada no histórico do navegador. O gesto
   nativo de voltar do Android retorna à lista, sem sair da rota de atendimento; o botão de voltar da
   conversa limpa a seleção na mesma entrada.
@@ -359,7 +369,7 @@ CRM (sem dependências novas). A tela é **full-bleed**: `MainContent` deixa de 
   arquivadas), exclusiva do CRM. O estado persiste em `Conversation.isArchived` (coluna
   `is_archived`, padrão `false`; migração `add_conversation_archived`), `POST
   /api/conversations/:id/archive` e `/unarchive`, idempotentes e escopados por tenant. A caixa de
-  entrada (aba padrão) mostra apenas conversas **não arquivadas**; a aba **Arquivadas** consulta
+  entrada (lista padrão) mostra apenas conversas **não arquivadas**. A lista **Arquivadas** consulta
   `GET /api/conversations?archived=true` (busca, filtros, paginação e fixação continuam valendo em
   cada listagem). Arquivar não exclui a conversa nem o histórico. Uma **nova mensagem recebida**
   remove automaticamente o estado de arquivamento (o webhook zera `isArchived` apenas quando a

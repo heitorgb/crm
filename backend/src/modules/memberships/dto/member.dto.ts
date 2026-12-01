@@ -52,6 +52,10 @@ export class UpdateMemberDto {
   storeIds?: string[];
 
   @IsOptional()
+  @IsBoolean()
+  moduleAccessRestricted?: boolean;
+
+  @IsOptional()
   @IsArray()
   @ArrayMaxSize(50)
   @ArrayUnique()

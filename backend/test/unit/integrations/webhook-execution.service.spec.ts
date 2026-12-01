@@ -30,6 +30,7 @@ function integration(overrides: Record<string, unknown> = {}) {
     whatsappInstanceId: 'instance-1',
     groupJid: '120363000000000000@g.us',
     groupName: 'Grupo Teste',
+    additionalGroups: [],
     secretHash: hashWebhookSecret(SECRET),
     secretHint: 'cret',
     active: true,
@@ -56,6 +57,7 @@ function createHarness() {
         externalMessageId: data.externalMessageId ?? null,
         messageId: data.messageId ?? null,
         conversationId: data.conversationId ?? null,
+        deliveries: data.deliveries ?? [],
       })),
     },
   };
@@ -147,6 +149,51 @@ describe('WebhookExecutionService', () => {
       messageId: 'message-1',
       conversationId: 'conversation-1',
     });
+  });
+
+  it('continues sending to the other groups and records a partial failure for idempotent replay', async () => {
+    const { service, evolution, prisma } = createHarness();
+    const secondGroup = { groupJid: '120363000000000001@g.us', groupName: 'Segundo grupo' };
+    prisma.webhookIntegration.findFirst.mockResolvedValue(integration({ additionalGroups: [secondGroup] }));
+    evolution.sendText.mockRejectedValueOnce(new EvolutionRequestError('provider error', 500));
+    const request = input({ idempotencyKey: 'multigroup-1' });
+
+    const deliveries = [
+      expect.objectContaining({ groupJid: '120363000000000000@g.us', status: 'FAILED', errorCode: 'EVOLUTION_HTTP_500' }),
+      expect.objectContaining({ ...secondGroup, status: 'SUCCESS', externalMessageId: 'ext-1' }),
+    ];
+    await expect(service.execute(request)).rejects.toMatchObject({
+      code: 'WEBHOOK_PARTIAL_FAILURE',
+      details: { executionId: 'execution-1', deliveries },
+    });
+    expect(evolution.sendText).toHaveBeenNthCalledWith(2, 'inst-1', secondGroup.groupJid, request.message);
+    const data = prisma.webhookExecution.update.mock.calls[0][0].data;
+    expect(data).toMatchObject({ status: 'FAILED', deliveries });
+
+    prisma.webhookExecution.findUnique.mockResolvedValue({ id: 'execution-1', ...data });
+    await expect(service.execute(request)).rejects.toMatchObject({
+      code: 'WEBHOOK_EXECUTION_FAILED',
+      details: { executionId: 'execution-1', deliveries },
+    });
+    expect(evolution.sendText).toHaveBeenCalledTimes(2);
+  });
+
+  it('fetches the image once and posts it with the full text in each group', async () => {
+    const { service, images, conversations, evolution, prisma } = createHarness();
+    const groupJids = ['120363000000000000@g.us', '120363000000000001@g.us'];
+    prisma.webhookIntegration.findFirst.mockResolvedValue(integration({
+      additionalGroups: [{ groupJid: groupJids[1], groupName: 'Segundo grupo' }],
+    }));
+
+    const result = await service.execute(input({
+      imageUrl: 'https://example.com/card.png',
+      message: 'x'.repeat(1025),
+    }));
+
+    expect(images.fetch).toHaveBeenCalledOnce();
+    expect(conversations.sendExternalImage.mock.calls.map(([message]) => message.externalContactId)).toEqual(groupJids);
+    expect(evolution.sendText.mock.calls.map(([, jid]) => jid)).toEqual(groupJids);
+    expect(result.deliveries).toEqual(groupJids.map((groupJid) => expect.objectContaining({ groupJid, status: 'SUCCESS' })));
   });
 
   it('rejects an invalid credential before sending', async () => {

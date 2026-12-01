@@ -50,7 +50,13 @@ antiga `/atendimento/whatsapp` redireciona para `/configuracoes?tab=whatsapp`.
 - `POST /api/members` — `{ name, email, password?, role }`. `User` é **global**: se o e-mail já
   existir, apenas cria o vínculo (senha não é alterada); se for novo usuário, `password` é
   obrigatório (`PASSWORD_REQUIRED`, 400). Usuário já vinculado → `MEMBERSHIP_ALREADY_EXISTS` (409).
-- `PATCH /api/members/:id` — `{ role?, active? }`.
+- `PATCH /api/members/:id` — `{ role?, active?, storeIds?, moduleAccessRestricted?, moduleKeys? }`.
+- **Editar acesso** permite que proprietários e administradores definam, para cada membro com papel
+  Usuário, se ele herda os módulos da organização ou pode abrir somente os módulos selecionados.
+  Ver [Módulos por usuário](./modules.md#módulos-por-usuário-implementado).
+- Os diálogos **Adicionar usuário**, **Permissões de acesso** e **Lojas** abrem centralizados,
+  com margem ao redor. Em telas baixas, os campos e as opções rolam dentro do diálogo e os
+  botões de ação ficam visíveis.
 - `DELETE /api/members/:id` — remove o vínculo (não apaga o `User`).
 - **Proteção**: nunca permite remover/desativar o **último `OWNER` ativo** → `LAST_OWNER_REQUIRED`
   (409).
@@ -112,8 +118,9 @@ endpoints em [`ai.md`](./ai.md).
 Administração das instâncias da integração com a Evolution API (endpoints `/api/whatsapp/instances`):
 listagem (nome, `instanceName`, telefone, status de conexão e indicador de credenciais próprias),
 criação, edição, exclusão, conexão/reconexão com **QR code** (`connect`, com *poll* de `status`) e
-**reconfiguração de webhook**. O QR é atualizado em tempo real quando a Evolution o renova; o
-diálogo diferencia conexão recusada/limite de QR, QR expirado e conexão confirmada. `GET /status` é
+**reconfiguração de webhook**. O QR é atualizado em tempo real quando a Evolution o renova. O
+diálogo diferencia conexão recusada, QR expirado e conexão confirmada. Após a conexão, ele
+mostra a barra de sincronização das mensagens. `GET /status` é
 restrito a `OWNER`/`ADMIN`. O andamento da sincronização inicial do histórico também aparece no
 **Atendimento** (banner com progresso real ou indicador indeterminado), sem bloquear as conversas.
 A lógica de integração não muda; a interface foi movida de Atendimento para Configurações. Fluxo

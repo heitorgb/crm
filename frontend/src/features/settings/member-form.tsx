@@ -84,12 +84,12 @@ export function MemberForm({ open, onOpenChange }: MemberFormProps) {
         onOpenChange(next);
       }}
     >
-      <DialogContent className="max-w-lg">
-        <DialogHeader>
-          <DialogTitle>Adicionar usuário</DialogTitle>
+      <DialogContent fitViewport aria-describedby={undefined}>
+        <DialogHeader className="shrink-0 py-4 pr-12">
+          <DialogTitle className="leading-snug">Adicionar usuário</DialogTitle>
         </DialogHeader>
 
-        <div className="grid gap-4">
+        <div className="grid min-h-0 content-start gap-4 overflow-y-auto overscroll-contain px-1 pb-3">
           <FormField id="member-name" label="Nome" required>
             <Input id="member-name" value={name} onChange={(event) => setName(event.target.value)} />
           </FormField>
@@ -129,18 +129,28 @@ export function MemberForm({ open, onOpenChange }: MemberFormProps) {
               </SelectContent>
             </Select>
           </FormField>
-
-          {error ? <p className="text-xs font-medium text-danger">{error}</p> : null}
         </div>
 
-        <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={createMember.isPending}>
-            Cancelar
-          </Button>
-          <Button onClick={() => void handleSubmit()} disabled={createMember.isPending}>
-            {createMember.isPending ? <Loader2 className="animate-spin" /> : null}
-            Adicionar
-          </Button>
+        <DialogFooter className="shrink-0 flex-col border-t border-border py-3 sm:flex-col">
+          {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+          <div className="flex justify-end gap-2">
+            <Button
+              className="h-11 flex-1 sm:flex-none"
+              variant="outline"
+              onClick={() => onOpenChange(false)}
+              disabled={createMember.isPending}
+            >
+              Cancelar
+            </Button>
+            <Button
+              className="h-11 flex-1 sm:flex-none"
+              onClick={() => void handleSubmit()}
+              disabled={createMember.isPending}
+            >
+              {createMember.isPending ? <Loader2 className="animate-spin" /> : null}
+              Adicionar
+            </Button>
+          </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>

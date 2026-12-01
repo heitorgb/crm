@@ -48,12 +48,10 @@ export class WebhookInstanceUnavailableError extends AppException {
 
 export class WebhookProviderError extends AppException {
   constructor(executionId: string, providerStatus?: number) {
-    super(
-      'WEBHOOK_PROVIDER_ERROR',
-      'Não foi possível enviar a mensagem pelo WhatsApp.',
-      502,
-      { executionId, providerStatus: providerStatus ?? null },
-    );
+    super('WEBHOOK_PROVIDER_ERROR', 'Não foi possível enviar a mensagem pelo WhatsApp.', 502, {
+      executionId,
+      providerStatus: providerStatus ?? null,
+    });
   }
 }
 
@@ -91,12 +89,12 @@ export class WebhookExecutionInProgressError extends AppException {
 }
 
 export class WebhookExecutionFailedError extends AppException {
-  constructor(executionId: string) {
+  constructor(executionId: string, deliveries?: unknown[]) {
     super(
       'WEBHOOK_EXECUTION_FAILED',
       'A execução anterior com esta chave de idempotência falhou.',
       502,
-      { executionId },
+      { executionId, ...(deliveries ? { deliveries } : {}) },
     );
   }
 }

@@ -162,25 +162,12 @@ export const settingsNavigation: NavGroup = {
   ],
 };
 
-/**
- * Builds the visible menu for a user. Entries tied to a `moduleKey` are hidden
- * when the organization has that module disabled. `enabledModules` is the
- * backend-provided list; while it is still loading (undefined) entries stay
- * visible, and the backend guard remains the source of truth for access.
- */
 export function visibleNavigation(params: {
   platformAdmin: boolean;
   enabledModules?: string[];
 }): NavEntry[] {
-  const isVisible = (item: NavItem): boolean => {
-    if (!item.moduleKey) {
-      return true;
-    }
-    if (!params.enabledModules) {
-      return true;
-    }
-    return params.enabledModules.includes(item.moduleKey);
-  };
+  const isVisible = (item: NavItem): boolean =>
+    !item.moduleKey || params.enabledModules?.includes(item.moduleKey) === true;
 
   return navigation
     .filter((entry) => !entry.platformAdminOnly || params.platformAdmin)

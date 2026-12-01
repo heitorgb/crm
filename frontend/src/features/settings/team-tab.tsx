@@ -18,6 +18,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ApiError, apiRequest } from '@/lib/api-client';
+import { useAuthStore } from '@/stores/auth-store';
 import type { Role } from '@/types/auth';
 import type { Member } from '@/types/settings';
 import { MemberForm } from './member-form';
@@ -34,23 +35,20 @@ type AccessKind = 'stores' | 'modules';
 
 const accessCopy: Record<AccessKind, {
   all: string;
-  plural: string;
   title: string;
   description: string;
   error: string;
 }> = {
   stores: {
     all: 'Todas as lojas',
-    plural: 'lojas',
     title: 'Lojas',
     description: 'O usuário verá apenas os pedidos dessas lojas e as conversas do WhatsApp vinculado a elas. Sem nenhuma loja marcada, ele acessa todas.',
     error: 'Não foi possível alterar as lojas do usuário.',
   },
   modules: {
     all: 'Todos os módulos',
-    plural: 'módulos',
-    title: 'Módulos',
-    description: 'O usuário verá no menu e poderá usar apenas os módulos marcados. Sem nenhum módulo marcado, ele acessa todos os da organização.',
+    title: 'Permissões de acesso',
+    description: 'Escolha quais módulos este usuário poderá abrir e usar.',
     error: 'Não foi possível alterar os módulos do usuário.',
   },
 };
@@ -61,12 +59,20 @@ function accessIds(member: Member, kind: AccessKind): string[] {
 
 function accessLabel(member: Member, kind: AccessKind, options: MemberAccessOption[]): string {
   const ids = accessIds(member, kind);
+  if (kind === 'modules') {
+    if (!member.moduleAccessRestricted) return accessCopy.modules.all;
+    const available = options.filter((option) => ids.includes(option.id));
+    if (available.length === 0) return 'Sem módulos liberados';
+    if (available.length === 1) return available[0].name;
+    return `${available.length} módulos`;
+  }
   if (ids.length === 0) return accessCopy[kind].all;
-  if (ids.length === 1) return options.find((option) => option.id === ids[0])?.name ?? `1 ${accessCopy[kind].plural}`;
-  return `${ids.length} ${accessCopy[kind].plural}`;
+  if (ids.length === 1) return options.find((option) => option.id === ids[0])?.name ?? '1 loja';
+  return `${ids.length} lojas`;
 }
 
 export function TeamTab({ canManage }: { canManage: boolean }) {
+  const tenantId = useAuthStore((state) => state.session?.tenant.id);
   const query = useMembers();
   const updateMember = useUpdateMember();
   const removeMember = useRemoveMember();
@@ -74,6 +80,7 @@ export function TeamTab({ canManage }: { canManage: boolean }) {
   const [pendingRemove, setPendingRemove] = useState<Member | null>(null);
   const [editingAccess, setEditingAccess] = useState<{ member: Member; kind: AccessKind } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [accessError, setAccessError] = useState<string | null>(null);
   const storesQuery = useQuery({
     queryKey: ['store-orders', 'manage-stores'],
     queryFn: () => apiRequest<MemberAccessOption[]>('/store-orders/stores/manage'),
@@ -81,7 +88,7 @@ export function TeamTab({ canManage }: { canManage: boolean }) {
     retry: false,
   });
   const modulesQuery = useQuery({
-    queryKey: ['modules', 'grantable'],
+    queryKey: ['modules', 'grantable', tenantId],
     queryFn: async () =>
       (await apiRequest<Array<{ key: string; name: string }>>('/modules/grantable'))
         .map((module) => ({ id: module.key, name: module.name })),
@@ -93,38 +100,60 @@ export function TeamTab({ canManage }: { canManage: boolean }) {
     modules: modulesQuery.data ?? [],
   };
   const showStores = canManage && accessOptions.stores.length > 0;
-  const showModules = canManage && accessOptions.modules.length > 0;
+  const editingOptions = editingAccess?.kind === 'modules'
+    ? [
+        ...accessOptions.modules,
+        ...editingAccess.member.moduleKeys
+          .filter((key) => !accessOptions.modules.some((option) => option.id === key))
+          .map((key) => ({ id: key, name: `${key} (desativado na organização)` })),
+      ]
+    : accessOptions.stores;
 
   const handleError = (caught: unknown, fallback: string): void => {
     setError(caught instanceof ApiError ? caught.message : fallback);
   };
 
-  const handleAccessSave = async (member: Member, kind: AccessKind, selected: string[]): Promise<void> => {
-    setError(null);
+  const handleAccessSave = async (
+    member: Member,
+    kind: AccessKind,
+    selected: string[],
+    restricted: boolean,
+  ): Promise<void> => {
+    setAccessError(null);
     try {
       await updateMember.mutateAsync({
         id: member.id,
-        input: kind === 'stores' ? { storeIds: selected } : { moduleKeys: selected },
+        input: kind === 'stores'
+          ? { storeIds: selected }
+          : { moduleAccessRestricted: restricted, moduleKeys: selected },
       });
       setEditingAccess(null);
     } catch (caught) {
-      handleError(caught, accessCopy[kind].error);
+      setAccessError(caught instanceof ApiError ? caught.message : accessCopy[kind].error);
     }
   };
 
   const accessButton = (member: Member, kind: AccessKind, className: string) =>
     member.role === 'USER' ? (
-      <Button
-        variant="outline"
-        size="sm"
-        className={className}
-        onClick={() => setEditingAccess({ member, kind })}
-        disabled={updateMember.isPending}
-        aria-label={`${accessCopy[kind].title} de ${member.name}`}
-      >
-        {kind === 'stores' ? <Store /> : <LayoutGrid />}
-        {accessLabel(member, kind, accessOptions[kind])}
-      </Button>
+      <div className="space-y-1">
+        <Button
+          variant="outline"
+          size="sm"
+          className={className}
+          onClick={() => {
+            setAccessError(null);
+            setEditingAccess({ member, kind });
+          }}
+          disabled={updateMember.isPending || (kind === 'modules' && !modulesQuery.isSuccess)}
+          aria-label={`${accessCopy[kind].title} de ${member.name}`}
+        >
+          {kind === 'stores' ? <Store /> : <LayoutGrid />}
+          {kind === 'modules' ? 'Editar acesso' : accessLabel(member, kind, accessOptions[kind])}
+        </Button>
+        {kind === 'modules' && modulesQuery.isSuccess && (
+          <p className="text-xs text-muted-foreground">{accessLabel(member, kind, accessOptions[kind])}</p>
+        )}
+      </div>
     ) : (
       <span className="text-xs text-muted-foreground">{accessCopy[kind].all}</span>
     );
@@ -179,6 +208,14 @@ export function TeamTab({ canManage }: { canManage: boolean }) {
       </CardHeader>
       <CardContent className="space-y-3">
         {error ? <p className="text-xs font-medium text-danger">{error}</p> : null}
+        {canManage && modulesQuery.isError && (
+          <div className="flex flex-wrap items-center gap-2">
+            <p role="alert" className="text-sm text-danger">Não foi possível carregar os módulos da organização.</p>
+            <Button variant="outline" size="sm" onClick={() => void modulesQuery.refetch()}>
+              Tentar novamente
+            </Button>
+          </div>
+        )}
 
         {query.isPending ? (
           <div className="space-y-3">
@@ -234,7 +271,7 @@ export function TeamTab({ canManage }: { canManage: boolean }) {
                     )}
 
                     {showStores ? accessButton(member, 'stores', 'w-full justify-start') : null}
-                    {showModules ? accessButton(member, 'modules', 'w-full justify-start') : null}
+                    {canManage ? accessButton(member, 'modules', 'w-full justify-start') : null}
 
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
@@ -281,7 +318,7 @@ export function TeamTab({ canManage }: { canManage: boolean }) {
                     <TableHead>Usuário</TableHead>
                     <TableHead>Papel</TableHead>
                     {showStores ? <TableHead>Lojas</TableHead> : null}
-                    {showModules ? <TableHead>Módulos</TableHead> : null}
+                    {canManage ? <TableHead>Acesso aos módulos</TableHead> : null}
                     <TableHead className="hidden sm:table-cell">Ativo</TableHead>
                     {canManage ? <TableHead className="text-right">Ações</TableHead> : null}
                   </TableRow>
@@ -328,7 +365,7 @@ export function TeamTab({ canManage }: { canManage: boolean }) {
                         )}
                       </TableCell>
                       {showStores ? <TableCell>{accessButton(member, 'stores', 'h-8')}</TableCell> : null}
-                      {showModules ? <TableCell>{accessButton(member, 'modules', 'h-8')}</TableCell> : null}
+                      {canManage ? <TableCell>{accessButton(member, 'modules', 'h-8')}</TableCell> : null}
                       <TableCell className="hidden sm:table-cell">
                         {canManage ? (
                           <Switch
@@ -372,11 +409,13 @@ export function TeamTab({ canManage }: { canManage: boolean }) {
         <MemberAccessDialog
           title={`${accessCopy[editingAccess.kind].title} de ${editingAccess.member.name}`}
           description={accessCopy[editingAccess.kind].description}
-          options={accessOptions[editingAccess.kind]}
+          options={editingOptions}
           initialSelected={accessIds(editingAccess.member, editingAccess.kind)}
+          initialRestricted={editingAccess.kind === 'modules' ? editingAccess.member.moduleAccessRestricted : undefined}
+          error={accessError}
           saving={updateMember.isPending}
           onCancel={() => setEditingAccess(null)}
-          onSave={(selected) => void handleAccessSave(editingAccess.member, editingAccess.kind, selected)}
+          onSave={(selected, restricted) => void handleAccessSave(editingAccess.member, editingAccess.kind, selected, restricted)}
         />
       ) : null}
 

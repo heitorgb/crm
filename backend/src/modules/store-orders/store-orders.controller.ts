@@ -29,6 +29,13 @@ export class StoreOrdersController {
 
   @Roles('OWNER', 'ADMIN')
   @RequireModule(MODULE_KEYS.DELIVERIES)
+  @Get('stores/:storeId/reminder-contacts')
+  listReminderContacts(@Param('storeId', ParseUUIDPipe) storeId: string) {
+    return this.orders.listReminderContacts(storeId);
+  }
+
+  @Roles('OWNER', 'ADMIN')
+  @RequireModule(MODULE_KEYS.DELIVERIES)
   @Patch('stores/:storeId')
   updateStore(@Param('storeId', ParseUUIDPipe) storeId: string, @Body() dto: UpdateStoreDto) {
     return this.orders.updateStore(storeId, dto);

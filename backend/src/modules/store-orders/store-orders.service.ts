@@ -4,6 +4,7 @@ import { MessageStatus, Prisma, StoreOrderStatus } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { AppException } from '../../common/errors/app.exception.js';
 import { TenantContextService } from '../../common/tenant-context/tenant-context.service.js';
+import { phoneFromJid } from '../../common/whatsapp/jid.js';
 import { PrismaService } from '../../infrastructure/prisma/prisma.service.js';
 import { RealtimeService } from '../../infrastructure/realtime/realtime.service.js';
 import { ALLOWED_AVATAR_FORMATS, MediaProcessingService } from '../../infrastructure/media/media-processing.service.js';
@@ -16,12 +17,28 @@ import { extractWebhookSecret, generateWebhookSecret, webhookSecretMatches } fro
 import { ConversationProcessingService } from '../conversations/conversation-processing.service.js';
 import { ConversationsService } from '../conversations/conversations.service.js';
 import { StoreAccessService } from '../store-access/store-access.service.js';
+import { EvolutionClient } from '../whatsapp/evolution/evolution.client.js';
 import type { ApprovedOrderDto, CreateManualOrderDto, CreateStoreDto, UpdateStoreDto } from './store-orders.dto.js';
 
 const STATUS_MESSAGES: Partial<Record<StoreOrderStatus, string>> = {
   SEPARADO: 'Seu pedido está separado e pronto para envio! 📦',
   EM_ROTA: 'Seu pedido saiu para entrega! 🛵',
 };
+
+const MANAGED_STORE_SELECT = {
+  id: true,
+  name: true,
+  externalCode: true,
+  deliveryConfirmationMode: true,
+  whatsappInstanceId: true,
+  separationReminderMinutes: true,
+  separationReminderWhatsAppRecipients: true,
+  active: true,
+  createdAt: true,
+  logoUpdatedAt: true,
+} satisfies Prisma.StoreSelect;
+
+const REMINDER_PHONE_PATTERN = /^[1-9]\d{7,14}$/;
 
 export interface OrderNotification {
   status: 'SENT' | 'FAILED' | 'SKIPPED';
@@ -52,6 +69,7 @@ export class StoreOrdersService {
     private readonly conversations: ConversationsService,
     private readonly processing: ConversationProcessingService,
     private readonly storeAccess: StoreAccessService,
+    private readonly evolution: EvolutionClient,
   ) {}
 
   async createStore(dto: CreateStoreDto) {
@@ -81,9 +99,18 @@ export class StoreOrdersService {
     const { tenantId } = this.tenantContext.requireContext();
     return this.prisma.store.findMany({
       where: { tenantId },
-      select: { id: true, name: true, externalCode: true, deliveryConfirmationMode: true, whatsappInstanceId: true, separationReminderMinutes: true, active: true, createdAt: true, logoUpdatedAt: true },
+      select: MANAGED_STORE_SELECT,
       orderBy: { name: 'asc' },
     });
+  }
+
+  async listReminderContacts(storeId: string) {
+    const { tenantId } = this.tenantContext.requireContext();
+    const store = await this.prisma.store.findFirst({
+      where: { id: storeId, tenantId }, select: { whatsappInstanceId: true },
+    });
+    if (!store) throw new AppException('STORE_NOT_FOUND', 'Loja não encontrada.', 404);
+    return this.loadReminderContacts(tenantId, store.whatsappInstanceId);
   }
 
   async updateStore(storeId: string, dto: UpdateStoreDto) {
@@ -92,19 +119,76 @@ export class StoreOrdersService {
     if (!store) throw new AppException('STORE_NOT_FOUND', 'Loja não encontrada.', 404);
     const name = dto.name?.trim();
     if (dto.name !== undefined && !name) throw new AppException('STORE_NAME_REQUIRED', 'Informe o nome da loja.', 400);
-    const changesInstance = 'whatsappInstanceId' in dto && (dto.whatsappInstanceId ?? null) !== store.whatsappInstanceId;
-    if (changesInstance) await this.assertTenantInstance(tenantId, dto.whatsappInstanceId ?? null);
+    const instanceId = dto.whatsappInstanceId === undefined ? store.whatsappInstanceId : dto.whatsappInstanceId;
+    const changesInstance = instanceId !== store.whatsappInstanceId;
+    if (changesInstance) await this.assertTenantInstance(tenantId, instanceId);
+
+    const recipients = dto.separationReminderWhatsAppRecipients === undefined
+      ? undefined
+      : [...new Set(dto.separationReminderWhatsAppRecipients.map((phone) =>
+        phone.trim().replace(/[\s().-]/g, '').replace(/^\+/, ''),
+      ))];
+    if (recipients?.some((phone) => !REMINDER_PHONE_PATTERN.test(phone))) {
+      throw new AppException('INVALID_REMINDER_PHONE', 'Selecione contatos com números válidos.', 400);
+    }
+    const newRecipients = recipients?.filter((phone) =>
+      changesInstance || !store.separationReminderWhatsAppRecipients.includes(phone),
+    );
+    if (newRecipients?.length) {
+      const contacts = await this.loadReminderContacts(tenantId, instanceId);
+      const available = new Set(contacts.map((contact) => contact.phone));
+      if (newRecipients.some((phone) => !available.has(phone))) {
+        throw new AppException('REMINDER_CONTACT_NOT_FOUND', 'Escolha os destinatários na agenda do WhatsApp vinculado à loja.', 400);
+      }
+    }
+
+    const reminderRecipients = recipients ?? (changesInstance ? [] : undefined);
     const updated = await this.prisma.store.update({
-      where: { id: storeId },
+      where: {
+        id: storeId, tenantId,
+        ...(changesInstance || reminderRecipients !== undefined ? { whatsappInstanceId: store.whatsappInstanceId } : {}),
+        ...(recipients !== undefined ? { separationReminderWhatsAppRecipients: { equals: store.separationReminderWhatsAppRecipients } } : {}),
+      },
       data: { ...(name ? { name } : {}),
         ...(dto.deliveryConfirmationMode ? { deliveryConfirmationMode: dto.deliveryConfirmationMode } : {}),
         ...(dto.active !== undefined ? { active: dto.active } : {}),
-        ...('whatsappInstanceId' in dto ? { whatsappInstanceId: dto.whatsappInstanceId ?? null } : {}),
-        ...('separationReminderMinutes' in dto ? { separationReminderMinutes: dto.separationReminderMinutes ?? null } : {}) },
-      select: { id: true, name: true, externalCode: true, deliveryConfirmationMode: true, whatsappInstanceId: true, separationReminderMinutes: true, active: true, createdAt: true, logoUpdatedAt: true },
+        ...(changesInstance ? { whatsappInstanceId: instanceId } : {}),
+        ...(dto.separationReminderMinutes !== undefined ? { separationReminderMinutes: dto.separationReminderMinutes } : {}),
+        ...(reminderRecipients !== undefined ? { separationReminderWhatsAppRecipients: reminderRecipients } : {}) },
+      select: MANAGED_STORE_SELECT,
+    }).catch((error: unknown) => {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+        throw new AppException('STORE_SETTINGS_CHANGED', 'A configuração da loja mudou. Recarregue a página e tente novamente.', 409);
+      }
+      throw error;
     });
     if (changesInstance) await this.storeAccess.refreshRealtimeRoomsForStore(tenantId, storeId);
     return updated;
+  }
+
+  private async loadReminderContacts(tenantId: string, instanceId: string | null) {
+    if (!instanceId) {
+      throw new AppException('STORE_WHATSAPP_REQUIRED', 'Vincule um WhatsApp à loja para escolher os contatos.', 409);
+    }
+    const instance = await this.prisma.whatsAppInstance.findFirst({
+      where: { id: instanceId, tenantId, active: true, status: 'CONNECTED' },
+      select: { instanceName: true },
+    });
+    if (!instance) {
+      throw new AppException('WHATSAPP_INSTANCE_NOT_CONNECTED', 'Conecte o WhatsApp da loja para acessar a agenda.', 409);
+    }
+    const addressBook = await this.evolution.findContacts(instance.instanceName).catch(() => {
+      throw new AppException('STORE_WHATSAPP_CONTACTS_UNAVAILABLE', 'Não foi possível carregar a agenda do WhatsApp da loja.', 502);
+    });
+    const contacts = new Map<string, string>();
+    for (const contact of addressBook) {
+      const phone = phoneFromJid(contact.jid);
+      if (!phone || !REMINDER_PHONE_PATTERN.test(phone)) continue;
+      const name = contact.name?.trim();
+      if (!contacts.has(phone) || (name && contacts.get(phone) === phone)) contacts.set(phone, name || phone);
+    }
+    return [...contacts].map(([phone, name]) => ({ phone, name }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR') || a.phone.localeCompare(b.phone));
   }
 
   private async assertTenantInstance(tenantId: string, instanceId: string | null): Promise<void> {

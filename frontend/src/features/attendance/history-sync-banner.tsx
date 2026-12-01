@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Info, Loader2, X } from 'lucide-react';
+import { HistorySyncProgress } from '@/features/whatsapp/history-sync-progress';
 import type { WhatsAppInstance } from '@/types/whatsapp';
 import { formatHistorySyncUpdatedAt, isHistorySyncStale } from './history-sync-utils';
 
@@ -32,35 +33,6 @@ function syncMeta(instance: WhatsAppInstance): string | null {
     parts.push(`Última atualização ${updatedAt}`);
   }
   return parts.length > 0 ? parts.join(' • ') : null;
-}
-
-function ProgressBar({ progress }: { progress: number | null }) {
-  if (progress === null) {
-    return (
-      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-muted" aria-hidden>
-        <div className="h-full w-1/3 animate-pulse rounded-full bg-info/70" />
-      </div>
-    );
-  }
-
-  return (
-    <div className="mt-1.5 flex items-center gap-2">
-      <div
-        className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted"
-        role="progressbar"
-        aria-label="Progresso da sincronização do histórico"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={progress}
-      >
-        <div
-          className="h-full rounded-full bg-info transition-[width] duration-500"
-          style={{ width: `${progress}%` }}
-        />
-      </div>
-      <span className="shrink-0 text-[11px] font-medium tabular-nums text-info">{progress}%</span>
-    </div>
-  );
 }
 
 function DismissButton({ onClick }: { onClick: () => void }) {
@@ -206,7 +178,7 @@ export function HistorySyncBanner({ instances, selectedInstanceId }: HistorySync
                   : 'Seu WhatsApp está conectado. Estamos processando a sincronização inicial do histórico. Isso pode levar alguns minutos.'}
             </p>
 
-            {!stale ? <ProgressBar progress={progress} /> : null}
+            {!stale ? <HistorySyncProgress progress={progress} /> : null}
 
             <p className="mt-1 text-[11px] text-muted-foreground">
               {stale

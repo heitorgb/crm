@@ -29,6 +29,10 @@ export class ListConversationsQueryDto extends PaginationQueryDto {
 
   @IsOptional()
   @IsUUID()
+  storeId?: string;
+
+  @IsOptional()
+  @IsUUID()
   contactId?: string;
 
   @IsOptional()

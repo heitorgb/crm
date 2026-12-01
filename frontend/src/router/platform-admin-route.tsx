@@ -15,7 +15,7 @@ export function PlatformAdminRoute({ children }: PlatformAdminRouteProps) {
   const platformAdmin = useAuthStore((state) => state.platformAdmin);
 
   if (!platformAdmin) {
-    return <Navigate to="/atendimento/conversas" replace />;
+    return <Navigate to="/inicio" replace />;
   }
 
   return children;

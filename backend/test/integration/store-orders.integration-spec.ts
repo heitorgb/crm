@@ -5,6 +5,7 @@ import { PrismaService } from '../../src/infrastructure/prisma/prisma.service.js
 import { RealtimeService } from '../../src/infrastructure/realtime/realtime.service.js';
 import { StoreOrderDeliverySchedulerService } from '../../src/modules/store-orders/store-order-delivery-scheduler.service.js';
 import { ConversationProcessingService } from '../../src/modules/conversations/conversation-processing.service.js';
+import { EvolutionClient } from '../../src/modules/whatsapp/evolution/evolution.client.js';
 import { authHeaders, cleanupTenants, createTestApp, seedMember, seedTenant, type SeededTenant, type TestApp } from './crm.helpers.js';
 
 describe('Store order approval (integration)', () => {
@@ -42,11 +43,11 @@ describe('Store order approval (integration)', () => {
     return response.json() as { id: string; secret: string };
   }
 
-  function approve(storeId: string, secret: string, externalOrderId = '123') {
+  function approve(storeId: string, secret: string, externalOrderId = '123', approvedAt = '2026-11-05T12:00:00.000Z') {
     return app.inject({
       method: 'POST', url: `/api/store-orders/stores/${storeId}/approved`,
       headers: { authorization: `Bearer ${secret}` },
-      payload: { externalOrderId, approvedAt: '2026-11-05T12:00:00.000Z', customerName: 'Ana' },
+      payload: { externalOrderId, approvedAt, customerName: 'Ana' },
     });
   }
 
@@ -453,5 +454,179 @@ describe('Store order approval (integration)', () => {
     expect((await prisma.storeOrder.findUniqueOrThrow({ where: { id: otherId } })).separationReminderSentAt).toBeNull();
     expect(emitted).toHaveBeenCalledExactlyOnceWith(ownerA.tenantId, 'store-order.updated', { orderId: pendingId });
     emitted.mockRestore();
+  });
+
+  it('repeats WhatsApp reminders at the store interval while orders remain unseparated', async () => {
+    const evolution = app.get(EvolutionClient);
+    const configured = vi.spyOn(evolution, 'configured', 'get').mockReturnValue(true);
+    const directory = vi.spyOn(evolution, 'findContacts').mockResolvedValue([
+      { jid: '5511912345678:1@s.whatsapp.net', name: null, avatarUrl: null },
+      { jid: '5511912345678@s.whatsapp.net', name: 'Ana', avatarUrl: null },
+      { jid: '5521912345678@c.us', name: 'Bruno', avatarUrl: null },
+      { jid: '5531912345678@g.us', name: 'Grupo', avatarUrl: null },
+      { jid: '5541912345678@lid', name: 'Sem número', avatarUrl: null },
+    ]);
+    const send = vi.spyOn(evolution, 'sendText')
+      .mockRejectedValueOnce(new Error('Provider unavailable for first number'))
+      .mockResolvedValue({ externalMessageId: 'reminder', raw: {} });
+
+    try {
+      const store = await createStore(ownerA);
+      const otherStore = await createStore(ownerB);
+      const instance = await prisma.whatsAppInstance.create({ data: {
+        tenantId: ownerA.tenantId, name: 'WhatsApp loja', instanceName: `reminder-${randomUUID()}`, status: 'CONNECTED',
+      } });
+      const patch = (owner: SeededTenant, storeId: string, payload: Record<string, unknown>) => app.inject({
+        method: 'PATCH', url: `/api/store-orders/stores/${storeId}`, headers: authHeaders(owner), payload,
+      });
+      const recipients = ['5511912345678', '5521912345678'];
+      expect((await patch(ownerB, store.id, { separationReminderWhatsAppRecipients: recipients })).statusCode).toBe(404);
+      expect((await patch(ownerA, store.id, { separationReminderWhatsAppRecipients: ['5511912345678@s.whatsapp.net'] })).statusCode).toBe(400);
+      expect((await patch(ownerB, otherStore.id, { whatsappInstanceId: instance.id })).statusCode).toBe(404);
+      const updated = await patch(ownerA, store.id, {
+        whatsappInstanceId: instance.id, separationReminderMinutes: 30,
+        separationReminderWhatsAppRecipients: ['+55 (11) 91234-5678', ...recipients],
+      });
+      expect(updated.statusCode).toBe(200);
+      expect(updated.json().separationReminderWhatsAppRecipients).toEqual(recipients);
+      const agenda = (owner: SeededTenant, storeId: string) => app.inject({
+        method: 'GET', url: `/api/store-orders/stores/${storeId}/reminder-contacts`, headers: authHeaders(owner),
+      });
+      expect((await agenda(ownerB, store.id)).statusCode).toBe(404);
+      expect((await agenda(ownerB, otherStore.id)).statusCode).toBe(409);
+      expect((await agenda(ownerA, store.id)).json()).toEqual([
+        { phone: recipients[0], name: 'Ana' }, { phone: recipients[1], name: 'Bruno' },
+      ]);
+      expect(directory.mock.calls).toEqual([[instance.instanceName], [instance.instanceName]]);
+      expect((await patch(ownerA, store.id, { separationReminderWhatsAppRecipients: ['5531912345678'] })).json())
+        .toMatchObject({ code: 'REMINDER_CONTACT_NOT_FOUND' });
+      const managed = await app.inject({ method: 'GET', url: '/api/store-orders/stores/manage', headers: authHeaders(ownerA) });
+      expect(managed.json()).toEqual([expect.objectContaining({ id: store.id, separationReminderWhatsAppRecipients: recipients })]);
+      const listed = await app.inject({ method: 'GET', url: '/api/store-orders/stores', headers: authHeaders(ownerA) });
+      expect(listed.json()[0]).not.toHaveProperty('separationReminderWhatsAppRecipients');
+
+      expect((await patch(ownerB, otherStore.id, {
+        separationReminderMinutes: 30,
+      })).statusCode).toBe(200);
+      expect((await patch(ownerA, store.id, { separationReminderWhatsAppRecipients: [] })).statusCode).toBe(200);
+      expect((await approve(otherStore.id, otherStore.secret, 'foreign-1')).statusCode).toBe(200);
+      const pending = await approve(store.id, store.secret, 'pending-1');
+      expect(pending.statusCode).toBe(200);
+      const separating = await approve(store.id, store.secret, 'pending-2', '2026-10-11T14:06:00.000Z');
+      expect(separating.statusCode).toBe(200);
+      const customer = await prisma.contact.create({ data: { tenantId: ownerA.tenantId, name: 'Mariana Costa' } });
+      expect((await app.inject({ method: 'PATCH', url: `/api/store-orders/${separating.json().id}/contact`,
+        headers: authHeaders(ownerA), payload: { contactId: customer.id } })).statusCode).toBe(200);
+      expect((await app.inject({ method: 'PATCH', url: `/api/store-orders/${separating.json().id}/status`,
+        headers: authHeaders(ownerA), payload: { status: 'SEPARANDO' } })).statusCode).toBe(200);
+
+      await deliveryScheduler.scan(new Date('2026-11-05T12:29:00.000Z'));
+      expect(send).not.toHaveBeenCalled();
+      const markedAt = new Date('2026-11-05T12:31:00.000Z');
+      await deliveryScheduler.scan(markedAt);
+      expect((await prisma.storeOrder.findUniqueOrThrow({ where: { id: pending.json().id } })).separationReminderSentAt).toEqual(markedAt);
+      expect(send).not.toHaveBeenCalled();
+
+      expect((await patch(ownerA, store.id, { separationReminderWhatsAppRecipients: recipients })).statusCode).toBe(200);
+      await prisma.whatsAppInstance.update({ where: { id: instance.id }, data: { status: 'DISCONNECTED' } });
+      await deliveryScheduler.scan(new Date('2026-11-05T12:32:00.000Z'));
+      expect(send).not.toHaveBeenCalled();
+      await prisma.whatsAppInstance.update({ where: { id: instance.id }, data: { status: 'CONNECTED' } });
+
+      const firstSend = new Date('2026-11-05T12:33:00.000Z');
+      await Promise.all([deliveryScheduler.scan(firstSend), deliveryScheduler.scan(firstSend)]);
+      expect(send).toHaveBeenCalledTimes(2);
+      for (const [instanceName, phone, text] of send.mock.calls) {
+        expect(instanceName).toBe(instance.instanceName);
+        expect(recipients).toContain(phone);
+        expect(text).toContain('Loja teste: 2 pedidos aguardando separação.');
+        expect(text).toContain('#pending-1 · 33 min');
+        expect(text).toContain('#pending-2 · Mariana Costa · 24 dias, 22 h e 27 min');
+        expect(text).not.toContain('foreign-1');
+      }
+      expect(send.mock.calls.map(([, phone]) => phone).sort()).toEqual(recipients);
+      const failedPhone = send.mock.calls[0][1];
+      await deliveryScheduler.scan(new Date('2026-11-05T12:33:30.000Z'));
+      expect(send).toHaveBeenCalledTimes(2);
+      const retryAt = new Date('2026-11-05T12:34:00.000Z');
+      await deliveryScheduler.scan(retryAt);
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(send.mock.calls[2][1]).toBe(failedPhone);
+      expect(await prisma.storeOrderWhatsAppReminder.count({ where: { tenantId: ownerA.tenantId, sentAt: { not: null } } })).toBe(4);
+      expect(await prisma.storeOrderWhatsAppReminder.count({ where: { tenantId: ownerA.tenantId, recipient: failedPhone, attempts: 0, sentAt: retryAt } })).toBe(2);
+      await deliveryScheduler.scan(new Date('2026-11-05T13:00:00.000Z'));
+      expect(send).toHaveBeenCalledTimes(3);
+
+      for (const status of ['SEPARANDO', 'SEPARADO']) {
+        expect((await app.inject({ method: 'PATCH', url: `/api/store-orders/${pending.json().id}/status`,
+          headers: authHeaders(ownerA), payload: { status } })).statusCode).toBe(200);
+      }
+      const nextReminderAt = new Date('2026-11-05T13:03:00.000Z');
+      await Promise.all([deliveryScheduler.scan(nextReminderAt), deliveryScheduler.scan(nextReminderAt)]);
+      expect(send).toHaveBeenCalledTimes(4);
+      expect(send.mock.calls[3][1]).not.toBe(failedPhone);
+      expect(send.mock.calls[3][2]).toContain('1 pedido aguardando separação');
+      expect(send.mock.calls[3][2]).toContain('#pending-2 · Mariana Costa');
+      expect(send.mock.calls[3][2]).not.toContain('#pending-1');
+
+      await deliveryScheduler.scan(new Date('2026-11-05T13:04:00.000Z'));
+      expect(send).toHaveBeenCalledTimes(5);
+      expect(send.mock.calls[4][1]).toBe(failedPhone);
+      expect(send.mock.calls[4][2]).toContain('#pending-2');
+      expect(send.mock.calls[4][2]).not.toContain('#pending-1');
+
+      expect((await app.inject({ method: 'PATCH', url: `/api/store-orders/${separating.json().id}/status`,
+        headers: authHeaders(ownerA), payload: { status: 'SEPARADO' } })).statusCode).toBe(200);
+      await deliveryScheduler.scan(new Date('2026-11-05T14:00:00.000Z'));
+      expect(send).toHaveBeenCalledTimes(5);
+      await prisma.whatsAppInstance.update({ where: { id: instance.id }, data: { status: 'DISCONNECTED' } });
+      expect((await agenda(ownerA, store.id)).statusCode).toBe(409);
+      expect((await patch(ownerA, store.id, { separationReminderWhatsAppRecipients: [recipients[1]] })).json())
+        .toMatchObject({ separationReminderWhatsAppRecipients: [recipients[1]], separationReminderMinutes: 30, whatsappInstanceId: instance.id });
+      expect((await patch(ownerA, store.id, { whatsappInstanceId: null })).json())
+        .toMatchObject({ separationReminderWhatsAppRecipients: [], separationReminderMinutes: 30, whatsappInstanceId: null });
+    } finally {
+      send.mockRestore();
+      directory.mockRestore();
+      configured.mockRestore();
+    }
+  });
+
+  it('waits for the configured interval after three failed WhatsApp attempts', async () => {
+    const evolution = app.get(EvolutionClient);
+    const configured = vi.spyOn(evolution, 'configured', 'get').mockReturnValue(true);
+    const send = vi.spyOn(evolution, 'sendText').mockRejectedValue(new Error('Provider unavailable'));
+
+    try {
+      const store = await createStore(ownerA);
+      const instance = await prisma.whatsAppInstance.create({ data: {
+        tenantId: ownerA.tenantId, name: 'WhatsApp loja', instanceName: `retry-${randomUUID()}`, status: 'CONNECTED',
+      } });
+      await prisma.store.update({ where: { tenantId: ownerA.tenantId, id: store.id }, data: {
+        whatsappInstanceId: instance.id,
+        separationReminderMinutes: 5,
+        separationReminderWhatsAppRecipients: ['5511912345678'],
+      } });
+      expect((await approve(store.id, store.secret)).statusCode).toBe(200);
+
+      const scanAt = (time: string) => deliveryScheduler.scan(new Date(`2026-11-05T${time}:00.000Z`));
+      await scanAt('12:04');
+      expect(send).not.toHaveBeenCalled();
+      await scanAt('12:05');
+      await scanAt('12:06');
+      await scanAt('12:07');
+      expect(send).toHaveBeenCalledTimes(3);
+      await scanAt('12:08');
+      await scanAt('12:11');
+      expect(send).toHaveBeenCalledTimes(3);
+
+      send.mockResolvedValue({ externalMessageId: 'reminder', raw: {} });
+      await scanAt('12:12');
+      expect(send).toHaveBeenCalledTimes(4);
+      expect(send.mock.calls[3][2]).toContain('#123 · 12 min');
+    } finally {
+      send.mockRestore();
+      configured.mockRestore();
+    }
   });
 });

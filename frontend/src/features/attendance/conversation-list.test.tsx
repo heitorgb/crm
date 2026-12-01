@@ -51,6 +51,12 @@ function renderList(overrides: Partial<ComponentProps<typeof ConversationList>> 
     instanceId: 'ALL',
     onInstanceChange: vi.fn(),
     instances,
+    storeId: 'ALL',
+    stores: [],
+    storesPending: false,
+    storesError: false,
+    onRetryStores: vi.fn(),
+    onStoreChange: vi.fn(),
     onTogglePin: vi.fn(),
     pinPendingId: null,
     archived: false,
@@ -74,32 +80,26 @@ function renderList(overrides: Partial<ComponentProps<typeof ConversationList>> 
 
 afterEach(cleanup);
 
-describe('ConversationList inbox tabs', () => {
-  it('keeps the search fixed while inbox and archived tabs scroll with the list', () => {
-    renderList();
+describe('ConversationList toolbar', () => {
+  it('shows search on demand and keeps it and the archive button outside the scrolling list', () => {
+    const { container } = renderList();
 
-    const tablist = screen.getByRole('tablist');
+    expect(screen.queryByRole('textbox', { name: 'Buscar conversa' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Buscar conversas' }));
     const search = screen.getByRole('textbox', { name: 'Buscar conversa' });
-    const scrollArea = tablist.parentElement?.parentElement?.parentElement;
-    expect(tablist.classList.contains('hidden')).toBe(false);
-    expect(tablist.parentElement?.classList.contains('hidden')).toBe(false);
-    expect(search).toBeTruthy();
-    expect(scrollArea?.classList.contains('overflow-y-auto')).toBe(true);
-    expect(scrollArea?.contains(tablist)).toBe(true);
+    const scrollArea = container.querySelector('.overflow-y-auto');
+    expect(document.activeElement).toBe(search);
+    expect(scrollArea?.contains(screen.getByRole('button', { name: 'Arquivadas' }))).toBe(false);
     expect(scrollArea?.contains(search)).toBe(false);
-    expect(screen.getByRole('tab', { name: 'Caixa de entrada' }).getAttribute('aria-selected')).toBe(
-      'true',
-    );
-    expect(screen.getByRole('tab', { name: 'Arquivadas' }).getAttribute('aria-selected')).toBe(
-      'false',
-    );
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar busca' }));
+    expect(screen.queryByRole('textbox', { name: 'Buscar conversa' })).toBeNull();
   });
 
   it('switches between inbox and archived conversations repeatedly', () => {
     const onArchivedChange = vi.fn();
     const { rerender, props } = renderList({ onArchivedChange });
 
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Arquivadas' }), { button: 0 });
+    fireEvent.click(screen.getByRole('button', { name: 'Arquivadas', pressed: false }));
     expect(onArchivedChange).toHaveBeenLastCalledWith(true);
 
     rerender(
@@ -108,15 +108,38 @@ describe('ConversationList inbox tabs', () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getByRole('tab', { name: 'Arquivadas' }).getAttribute('aria-selected')).toBe(
-      'true',
-    );
-
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Caixa de entrada' }), { button: 0 });
+    expect(screen.getByRole('heading', { name: 'Arquivadas' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Arquivadas', pressed: true }));
     expect(onArchivedChange).toHaveBeenLastCalledWith(false);
   });
 
-  it('keeps search and conversation selection working alongside the tabs', () => {
+  it('selects and clears a store from the filters popover', () => {
+    const onStoreChange = vi.fn();
+    const store = { id: 'store-1', name: 'Loja A', whatsappInstanceId: conversation.whatsappInstanceId };
+    const { rerender, props } = renderList({ stores: [store], onStoreChange });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Filtrar por loja' }));
+    expect(screen.getByRole('button', { name: 'Todas as lojas', pressed: true })).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: 'Filtrar por WhatsApp' })).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: 'Filtrar por status' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Loja A' }));
+    expect(onStoreChange).toHaveBeenLastCalledWith(store.id);
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    rerender(
+      <MemoryRouter>
+        <ConversationList {...props} storeId={store.id} />
+      </MemoryRouter>,
+    );
+
+    expect(screen.queryByRole('link', { name: 'Conectar WhatsApp' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Filtrar por loja: Loja A' }));
+    expect(screen.getByRole('button', { name: 'Loja A', pressed: true })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Todas as lojas' }));
+    expect(onStoreChange).toHaveBeenLastCalledWith('ALL');
+  });
+
+  it('keeps search and conversation selection working with the compact toolbar', () => {
     const onSearchChange = vi.fn();
     const onSelect = vi.fn();
     renderList({

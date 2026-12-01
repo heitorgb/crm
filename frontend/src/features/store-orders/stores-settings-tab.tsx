@@ -8,10 +8,22 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { StoreLogo } from './store-logo';
 import { DeliveryCardsSettings } from './delivery-cards-settings';
+import { ReminderRecipientsPicker } from './reminder-recipients-picker';
 import { useWhatsAppInstances } from '@/features/whatsapp/queries';
+import { attendanceKeys } from '@/features/attendance/queries';
 
 type Mode = 'AUTOMATIC' | 'MANUAL';
-type Store = { id: string; name: string; externalCode: string; deliveryConfirmationMode: Mode; whatsappInstanceId: string | null; separationReminderMinutes: number | null; active: boolean; logoUpdatedAt: string | null };
+type Store = {
+  id: string;
+  name: string;
+  externalCode: string;
+  deliveryConfirmationMode: Mode;
+  whatsappInstanceId: string | null;
+  separationReminderMinutes: number | null;
+  separationReminderWhatsAppRecipients: string[];
+  active: boolean;
+  logoUpdatedAt: string | null;
+};
 
 function parseReminderMinutes(value: string): number | null | undefined {
   const trimmed = value.trim();
@@ -19,7 +31,7 @@ function parseReminderMinutes(value: string): number | null | undefined {
   const minutes = Number(trimmed);
   return Number.isInteger(minutes) && minutes >= 5 && minutes <= 1440 ? minutes : undefined;
 }
-type CreatedStore = Store & { secret: string };
+type CreatedStore = { id: string; secret: string };
 
 export function StoresSettingsTab({ canManage }: { canManage: boolean }) {
   const client = useQueryClient();
@@ -43,6 +55,8 @@ export function StoresSettingsTab({ canManage }: { canManage: boolean }) {
     await Promise.all([
       client.invalidateQueries({ queryKey: ['store-orders', 'manage-stores'] }),
       client.invalidateQueries({ queryKey: ['store-orders', 'stores'] }),
+      client.invalidateQueries({ queryKey: attendanceKeys.stores }),
+      client.invalidateQueries({ queryKey: attendanceKeys.conversationLists }),
     ]);
   };
   const create = useMutation({
@@ -131,8 +145,20 @@ export function StoresSettingsTab({ canManage }: { canManage: boolean }) {
                   if (minutes === undefined) { setError('Informe o lembrete em minutos inteiros, entre 5 e 1440, ou deixe vazio para desativar.'); return; }
                   if (minutes !== store.separationReminderMinutes) update.mutate({ id: store.id, data: { separationReminderMinutes: minutes } });
                 }} />
-              <p className="mt-1 text-xs text-muted-foreground">Avisa a equipe quando um pedido passa desse tempo sem ser separado. Deixe vazio para desativar.</p>
+              <p className="mt-1 text-xs text-muted-foreground">O primeiro aviso conta da aprovação. O WhatsApp repete nesse intervalo enquanto o pedido aguarda separação. Deixe vazio para desativar.</p>
             </div>
+            <ReminderRecipientsPicker
+              key={`${store.whatsappInstanceId}:${store.separationReminderWhatsAppRecipients?.join(',')}`}
+              storeId={store.id}
+              instanceId={store.whatsappInstanceId}
+              recipients={store.separationReminderWhatsAppRecipients ?? []}
+              pending={update.isPending}
+              saved={update.isSuccess && update.variables.id === store.id && update.variables.data.separationReminderWhatsAppRecipients !== undefined}
+              onSave={(recipients) => {
+                setError('');
+                update.mutate({ id: store.id, data: { separationReminderWhatsAppRecipients: recipients } });
+              }}
+            />
           </div>
           <div className="mt-4 flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={() => { setEditing(store); setEditName(store.name); }}>Editar nome</Button><Button variant="outline" size="sm" onClick={() => update.mutate({ id: store.id, data: { active: !store.active } })}>{store.active ? 'Desativar' : 'Ativar'}</Button><Button variant="outline" size="sm" onClick={() => setRotating(store.id)}><KeyRound className="mr-2 size-4"/>Renovar credencial</Button><label className="inline-flex cursor-pointer items-center rounded-md border px-3 text-sm font-medium hover:bg-surface-hover">{uploadLogo.isPending ? 'Enviando logo…' : 'Alterar logo'}<input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" disabled={uploadLogo.isPending} onChange={(event) => { const file = event.target.files?.[0]; if (file) uploadLogo.mutate({ id: store.id, file }); event.target.value = ''; }} /></label>{store.logoUpdatedAt && <Button variant="outline" size="sm" disabled={removeLogo.isPending} onClick={() => removeLogo.mutate(store.id)}>Remover logo</Button>}</div>
         </div>) }

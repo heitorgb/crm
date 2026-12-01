@@ -727,6 +727,10 @@ export class WebhookService implements OnModuleInit {
       return { accepted: true, ignored: 'missing_contact' };
     }
 
+    if (isAssociatedHdVideoUpload(message)) {
+      return { accepted: true, ignored: 'associated_hd_video' };
+    }
+
     // A non-edit protocol control message (revoke, ephemeral setting, app-state
     // sync, ...) is not user-visible content. Persisting it would only create a
     // bogus `[unknown]` bubble, so it is acknowledged and dropped.
@@ -2363,6 +2367,33 @@ function unwrapViewOnce(value: unknown): { message: unknown; viewOnce: boolean }
   }
 
   return { message: current, viewOnce };
+}
+
+const HD_VIDEO_DUAL_UPLOAD = 5;
+
+function isAssociatedHdVideoUpload(message: unknown): boolean {
+  if (!isRecord(message) || !isRecord(message.associatedChildMessage)) {
+    return false;
+  }
+
+  const child = message.associatedChildMessage.message;
+  if (!isRecord(child) || !isRecord(child.videoMessage) || detectType(message) !== MessageType.UNKNOWN) {
+    return false;
+  }
+
+  const context = isRecord(message.messageContextInfo)
+    ? message.messageContextInfo
+    : child.messageContextInfo;
+  const association = isRecord(context) ? context.messageAssociation : null;
+  if (!isRecord(association) || !isRecord(association.parentMessageKey)) {
+    return false;
+  }
+
+  return (
+    (association.associationType === HD_VIDEO_DUAL_UPLOAD ||
+      association.associationType === 'HD_VIDEO_DUAL_UPLOAD') &&
+    readString(association.parentMessageKey.id) !== null
+  );
 }
 
 interface ParsedReaction {

@@ -80,11 +80,11 @@ export function WebhookDetailDialog({
 
   return (
     <Dialog open={Boolean(webhook)} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-3xl">
+      <DialogContent className="max-h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] max-w-3xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{webhook?.name ?? 'Integração'}</DialogTitle>
           <DialogDescription>
-            {webhook?.groupName ?? webhook?.groupJid ?? ''} · {webhook?.instanceName ?? ''}
+            {webhook?.instanceName} · {webhook?.groups.map((group) => group.groupName ?? group.groupJid).join(', ')}
           </DialogDescription>
         </DialogHeader>
 
@@ -106,8 +106,7 @@ export function WebhookDetailDialog({
             </div>
             <p className="text-xs text-muted-foreground">
               Autentique com <code>Authorization: Bearer &lt;credencial&gt;</code> ou{' '}
-              <code>x-webhook-secret</code>. A instância e o grupo são sempre resolvidos pela
-              integração; o corpo aceita <code>message</code> e, opcionalmente, <code>imageUrl</code>
+              <code>x-webhook-secret</code>. A integração define a instância e os grupos destinatários. O corpo aceita <code>message</code> e, opcionalmente, <code>imageUrl</code>
               (HTTPS). Com imagem, a legenda usa até 1024 caracteres; textos maiores são enviados em seguida.
             </p>
           </section>
@@ -174,7 +173,7 @@ export function WebhookDetailDialog({
                       <TableRow>
                         <TableHead>Data</TableHead>
                         <TableHead>Status</TableHead>
-                        <TableHead>Mensagem externa</TableHead>
+                        <TableHead>Envio</TableHead>
                         <TableHead>Erro</TableHead>
                       </TableRow>
                     </TableHeader>
@@ -190,7 +189,24 @@ export function WebhookDetailDialog({
                             </StatusBadge>
                           </TableCell>
                           <TableCell className="font-mono text-xs">
-                            {execution.externalMessageId ?? '—'}
+                            {execution.deliveries?.length ? (
+                              <details>
+                                <summary className="cursor-pointer">
+                                  {execution.deliveries.filter((delivery) => delivery.status === 'SUCCESS').length}
+                                  {' de '}{execution.deliveries.length} enviados
+                                </summary>
+                                <ul className="mt-1 space-y-1 font-sans">
+                                  {execution.deliveries.map((delivery) => (
+                                    <li key={delivery.groupJid}>
+                                      {delivery.groupName ?? delivery.groupJid} {'· '}
+                                      {delivery.status === 'SUCCESS'
+                                        ? delivery.externalMessageId ?? 'Enviado'
+                                        : delivery.errorMessage}
+                                    </li>
+                                  ))}
+                                </ul>
+                              </details>
+                            ) : execution.externalMessageId ?? '—'}
                           </TableCell>
                           <TableCell className="max-w-[16rem] truncate text-xs text-muted-foreground">
                             {execution.errorMessage ?? execution.errorCode ?? '—'}

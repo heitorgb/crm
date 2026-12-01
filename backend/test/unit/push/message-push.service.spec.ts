@@ -155,7 +155,7 @@ describe('MessagePushService', () => {
               {
                 OR: [
                   { role: { not: 'USER' } },
-                  { moduleAccess: { none: {} } },
+                  { moduleAccessRestricted: false, moduleAccess: { none: {} } },
                   { moduleAccess: { some: { module: { key: 'attendance' } } } },
                 ],
               },

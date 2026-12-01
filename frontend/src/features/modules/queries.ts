@@ -4,15 +4,16 @@ import { modulesService } from './services/modules-service';
 
 export const modulesKeys = {
   all: ['modules'] as const,
-  enabled: (tenantId: string) => ['modules', 'enabled', tenantId] as const,
+  enabled: (tenantId: string, userId: string) => ['modules', 'enabled', tenantId, userId] as const,
   tenant: (tenantId: string) => ['modules', 'tenant', tenantId] as const,
 };
 
 export function useEnabledModules() {
   const tenantId = useAuthStore((state) => state.session?.tenant.id);
+  const userId = useAuthStore((state) => state.session?.user.id);
 
   return useQuery({
-    queryKey: modulesKeys.enabled(tenantId ?? ''),
+    queryKey: modulesKeys.enabled(tenantId ?? '', userId ?? ''),
     queryFn: () => modulesService.getEnabled(),
     enabled: Boolean(tenantId),
     select: (data) => data.modules,

@@ -6,7 +6,7 @@ import { ForgotPasswordPage } from '@/features/auth/forgot-password-page';
 import { LoginPage } from '@/features/auth/login-page';
 import { ResetPasswordPage } from '@/features/auth/reset-password-page';
 import { LandingPage } from '@/features/landing/landing-page';
-import { ModuleRoute } from '@/features/modules/module-route';
+import { ModuleEntryRoute, ModuleRoute } from '@/features/modules/module-route';
 import { ModuleUnavailablePage } from '@/features/modules/module-unavailable-page';
 import { MODULE_KEYS } from '@/types/modules';
 import { ProtectedRoute } from './protected-route';
@@ -96,6 +96,7 @@ export function AppRoutes() {
             </ProtectedRoute>
           }
         >
+          <Route path="/inicio" element={<ModuleEntryRoute />} />
           <Route
             path="/atendimento/conversas"
             element={

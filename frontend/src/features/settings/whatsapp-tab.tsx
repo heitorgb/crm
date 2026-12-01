@@ -53,6 +53,8 @@ const statusLabel: Record<WhatsAppInstanceStatus, string> = {
   ERROR: 'Erro',
 };
 
+const instanceListParams = { perPage: 100 };
+
 function historySyncLabel(sync: WhatsAppHistorySync | undefined): {
   tone: StatusTone;
   text: string;
@@ -95,7 +97,14 @@ function HistorySyncIndicator({ sync }: { sync: WhatsAppHistorySync | undefined 
 }
 
 export function WhatsAppTab() {
-  const query = useWhatsAppInstances({ perPage: 100 });
+  const [connectState, setConnectState] = useState<{
+    instance: WhatsAppInstance;
+    ticket: WhatsAppConnectionTicket;
+  } | null>(null);
+  const query = useWhatsAppInstances(
+    instanceListParams,
+    { refetchInterval: connectState ? 5_000 : false },
+  );
   const quota = useWhatsAppQuota();
   const queryClient = useQueryClient();
   const { socket } = useRealtime();
@@ -104,17 +113,15 @@ export function WhatsAppTab() {
   const configureWebhook = useConfigureWhatsAppWebhook();
   const deleteInstance = useDeleteWhatsAppInstance();
 
-  const [connectState, setConnectState] = useState<{
-    instance: WhatsAppInstance;
-    ticket: WhatsAppConnectionTicket;
-  } | null>(null);
-
   useEffect(() => {
     if (!socket) {
       return;
     }
     const invalidate = (): void => {
       void queryClient.invalidateQueries({ queryKey: whatsappKeys.all });
+    };
+    const invalidateHistory = (): void => {
+      void queryClient.invalidateQueries({ queryKey: whatsappKeys.list(instanceListParams) });
     };
     const onQr = (payload: WhatsAppQrEvent): void => {
       setConnectState((current) => {
@@ -135,11 +142,11 @@ export function WhatsAppTab() {
     };
 
     socket.on('whatsapp.instance.updated', invalidate);
-    socket.on('whatsapp.history.updated', invalidate);
+    socket.on('whatsapp.history.updated', invalidateHistory);
     socket.on('whatsapp.instance.qr', onQr);
     return () => {
       socket.off('whatsapp.instance.updated', invalidate);
-      socket.off('whatsapp.history.updated', invalidate);
+      socket.off('whatsapp.history.updated', invalidateHistory);
       socket.off('whatsapp.instance.qr', onQr);
     };
   }, [socket, queryClient]);
@@ -517,6 +524,7 @@ export function WhatsAppTab() {
           }
         }}
         instance={connectState?.instance ?? null}
+        historySync={instances.find((instance) => instance.id === connectState?.instance.id)?.historySync}
         ticket={connectState?.ticket ?? null}
         regenerating={connect.isPending}
         onRegenerate={() => void handleRegenerate()}

@@ -307,13 +307,14 @@ model User {
 }
 
 model TenantUser {
-  id        String   @id @default(uuid()) @db.Uuid
-  tenantId  String   @map("tenant_id") @db.Uuid
-  userId    String   @map("user_id") @db.Uuid
-  role      Role
-  active    Boolean  @default(true)
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  id                     String   @id @default(uuid()) @db.Uuid
+  tenantId               String   @map("tenant_id") @db.Uuid
+  userId                 String   @map("user_id") @db.Uuid
+  role                   Role
+  active                 Boolean  @default(true)
+  moduleAccessRestricted Boolean  @default(false) @map("module_access_restricted")
+  createdAt              DateTime @default(now()) @map("created_at")
+  updatedAt              DateTime @updatedAt @map("updated_at")
 
   tenant                  Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   user                    User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -480,6 +481,7 @@ model Store {
   deliveryConfirmationMode DeliveryConfirmationMode @default(AUTOMATIC) @map("delivery_confirmation_mode")
   whatsappInstanceId       String?                  @map("whatsapp_instance_id") @db.Uuid
   separationReminderMinutes Int?                    @map("separation_reminder_minutes")
+  separationReminderWhatsAppRecipients String[]    @default([]) @map("separation_reminder_whatsapp_recipients")
   active                   Boolean                  @default(true)
   createdAt                DateTime                 @default(now()) @map("created_at")
   updatedAt                DateTime                 @updatedAt @map("updated_at")
@@ -521,6 +523,7 @@ model StoreOrder {
   store         Store                    @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
   contact       Contact?                 @relation(fields: [tenantId, contactId], references: [tenantId, id], onDelete: Restrict)
   statusChanges StoreOrderStatusChange[]
+  whatsappReminders StoreOrderWhatsAppReminder[]
 
   @@unique([tenantId, id])
   @@unique([storeId, externalOrderId])
@@ -528,6 +531,20 @@ model StoreOrder {
   @@index([tenantId, status, deliveryDueAt])
   @@index([tenantId, contactId])
   @@map("store_orders")
+}
+
+model StoreOrderWhatsAppReminder {
+  tenantId      String    @map("tenant_id") @db.Uuid
+  orderId       String    @map("order_id") @db.Uuid
+  recipient     String
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime? @map("next_attempt_at")
+  sentAt        DateTime? @map("sent_at")
+
+  order StoreOrder @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Cascade)
+
+  @@id([tenantId, orderId, recipient])
+  @@map("store_order_whatsapp_reminders")
 }
 
 model StoreOrderStatusChange {
@@ -1404,13 +1421,28 @@ model WebhookIntegration {
   createdAt          DateTime  @default(now()) @map("created_at")
   updatedAt          DateTime  @updatedAt @map("updated_at")
 
-  tenant     Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  instance   WhatsAppInstance   @relation(fields: [whatsappInstanceId], references: [id], onDelete: Cascade)
-  executions WebhookExecution[]
+  tenant           Tenant                    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  instance         WhatsAppInstance          @relation(fields: [whatsappInstanceId], references: [id], onDelete: Cascade)
+  executions       WebhookExecution[]
+  additionalGroups WebhookIntegrationGroup[]
 
+  @@unique([id, tenantId])
   @@index([tenantId, deletedAt])
   @@index([tenantId, active])
   @@map("webhook_integrations")
+}
+
+model WebhookIntegrationGroup {
+  tenantId  String  @map("tenant_id") @db.Uuid
+  webhookId String  @map("webhook_id") @db.Uuid
+  groupJid  String  @map("group_jid")
+  groupName String? @map("group_name")
+  position  Int
+
+  webhook WebhookIntegration @relation(fields: [webhookId, tenantId], references: [id, tenantId], onDelete: Cascade)
+
+  @@id([webhookId, groupJid])
+  @@map("webhook_integration_groups")
 }
 
 model WebhookExecution {
@@ -1424,6 +1456,7 @@ model WebhookExecution {
   conversationId    String?                @map("conversation_id") @db.Uuid
   errorCode         String?                @map("error_code")
   errorMessage      String?                @map("error_message")
+  deliveries        Json                   @default("[]")
   createdAt         DateTime               @default(now()) @map("created_at")
 
   tenant  Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)

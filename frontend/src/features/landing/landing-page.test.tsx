@@ -84,7 +84,7 @@ describe('LandingPage', () => {
 
     expect(entryLinks.length).toBeGreaterThan(0);
     entryLinks.forEach((link) => {
-      expect(link.getAttribute('href')).toBe('/atendimento/conversas');
+      expect(link.getAttribute('href')).toBe('/inicio');
     });
   });
 

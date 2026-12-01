@@ -33,14 +33,19 @@ export function MobileBottomNavigation() {
   const isDeliveries = pathname === '/entregas';
 
   if (
+    !enabledModules ||
     (!isAttendance && !isDeliveries) ||
     (isAttendance && new URLSearchParams(search).has('conversation'))
   ) {
     return null;
   }
 
-  const attendanceEnabled = !enabledModules || enabledModules.includes(MODULE_KEYS.ATTENDANCE);
-  const deliveriesEnabled = !enabledModules || enabledModules.includes(MODULE_KEYS.DELIVERIES);
+  const attendanceEnabled = enabledModules.includes(MODULE_KEYS.ATTENDANCE);
+  const deliveriesEnabled = enabledModules.includes(MODULE_KEYS.DELIVERIES);
+
+  if ((isAttendance && !attendanceEnabled) || (isDeliveries && !deliveriesEnabled)) {
+    return null;
+  }
 
   return (
     <nav

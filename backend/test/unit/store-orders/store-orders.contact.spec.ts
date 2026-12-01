@@ -52,6 +52,7 @@ function harness(status: StoreOrderStatus = StoreOrderStatus.SEPARADO) {
     conversations as unknown as ConversationsService,
     processing as unknown as ConversationProcessingService,
     storeAccess as unknown as StoreAccessService,
+    {} as never,
   );
   return { service, order, tx, modules, conversations, processing, realtime };
 }

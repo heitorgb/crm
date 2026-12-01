@@ -78,7 +78,7 @@ describe('HistorySyncBanner', () => {
       ),
     ]);
 
-    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(screen.getByRole('progressbar').hasAttribute('aria-valuenow')).toBe(false);
     expect(screen.queryByText(/%/)).toBeNull();
     expect(screen.getByText('Aguardando informações de progresso do WhatsApp.')).toBeTruthy();
   });
@@ -90,7 +90,7 @@ describe('HistorySyncBanner', () => {
     ]);
 
     expect(screen.getByText('Sincronizando histórico do WhatsApp — 2 instâncias')).toBeTruthy();
-    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(screen.getByRole('progressbar').hasAttribute('aria-valuenow')).toBe(false);
     expect(screen.queryByText('20%')).toBeNull();
     expect(screen.queryByText('80%')).toBeNull();
   });

@@ -1,15 +1,36 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import type { WhatsAppQuota } from '@/types/whatsapp';
-
-afterEach(cleanup);
+import type { WhatsAppHistorySync, WhatsAppInstanceStatus, WhatsAppQuota } from '@/types/whatsapp';
 
 const state = vi.hoisted(() => ({
   quota: { used: 1, canCreate: false } as WhatsAppQuota,
   refetch: vi.fn(),
+  connect: vi.fn(),
+  instanceStatus: 'CONNECTED' as WhatsAppInstanceStatus,
+  connectionStatus: undefined as WhatsAppInstanceStatus | undefined,
+  historySync: {
+    status: 'SYNCING',
+    progress: 42,
+    chunks: 3,
+    messages: null,
+    startedAt: new Date().toISOString(),
+    completedAt: null,
+    updatedAt: new Date().toISOString(),
+    error: null,
+  } as WhatsAppHistorySync,
 }));
+
+const initialSync = state.historySync;
+
+afterEach(() => {
+  cleanup();
+  state.connect.mockReset();
+  state.instanceStatus = 'CONNECTED';
+  state.connectionStatus = undefined;
+  state.historySync = initialSync;
+});
 
 vi.mock('@tanstack/react-query', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@tanstack/react-query')>();
@@ -24,7 +45,10 @@ vi.mock('@/providers/use-realtime', () => ({
 }));
 
 vi.mock('@/features/whatsapp/queries', () => ({
-  whatsappKeys: { all: ['whatsapp-instances'] },
+  whatsappKeys: {
+    all: ['whatsapp-instances'],
+    list: (params: object) => ['whatsapp-instances', 'list', params],
+  },
   useWhatsAppInstances: () => ({
     data: {
       data: [
@@ -34,19 +58,10 @@ vi.mock('@/features/whatsapp/queries', () => ({
           instanceName: 'atendimento',
           externalInstanceId: null,
           phone: null,
-          status: 'CONNECTED',
+          status: state.instanceStatus,
           active: true,
           hasCredentials: false,
-          historySync: {
-            status: 'SYNCING',
-            progress: 42,
-            chunks: 3,
-            messages: null,
-            startedAt: new Date().toISOString(),
-            completedAt: null,
-            updatedAt: new Date().toISOString(),
-            error: null,
-          },
+          historySync: state.historySync,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         },
@@ -60,10 +75,10 @@ vi.mock('@/features/whatsapp/queries', () => ({
     data: state.quota,
     refetch: state.refetch,
   }),
-  useWhatsAppInstanceStatus: () => ({ data: null }),
+  useWhatsAppInstanceStatus: () => ({ data: { status: state.connectionStatus } }),
   useCreateWhatsAppInstance: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useUpdateWhatsAppInstance: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useConnectWhatsAppInstance: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useConnectWhatsAppInstance: () => ({ mutateAsync: state.connect, isPending: false }),
   useDisconnectWhatsAppInstance: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useConfigureWhatsAppWebhook: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useDeleteWhatsAppInstance: () => ({ mutateAsync: vi.fn(), isPending: false }),
@@ -71,12 +86,16 @@ vi.mock('@/features/whatsapp/queries', () => ({
 
 import { WhatsAppTab } from './whatsapp-tab';
 
-function renderTab() {
-  return render(
+function tabView() {
+  return (
     <MemoryRouter>
       <WhatsAppTab />
-    </MemoryRouter>,
+    </MemoryRouter>
   );
+}
+
+function renderTab() {
+  return render(tabView());
 }
 
 describe('WhatsAppTab instance limit', () => {
@@ -98,6 +117,35 @@ describe('WhatsAppTab instance limit', () => {
 
     expect(screen.getAllByText('Sincronizando histórico: 42%').length).toBeGreaterThan(0);
     expect(screen.queryByText('Histórico sincronizado')).toBeNull();
+  });
+
+  it('updates the connection dialog with the current instance progress and completion', async () => {
+    state.instanceStatus = 'DISCONNECTED';
+    state.connectionStatus = 'CONNECTED';
+    state.historySync = { ...initialSync, status: 'IDLE', progress: null, updatedAt: null };
+    state.connect.mockResolvedValue({
+      status: 'CONNECTING',
+      qrCodeBase64: 'data:image/png;base64,QR',
+      pairingCode: null,
+      code: null,
+    });
+
+    const { rerender } = renderTab();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Conectar' })[0]);
+
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText('WhatsApp conectado com sucesso.')).toBeTruthy();
+    expect(dialog.getByRole('progressbar').hasAttribute('aria-valuenow')).toBe(false);
+
+    state.historySync = { ...initialSync, progress: 64 };
+    rerender(tabView());
+    expect(dialog.getByText('Sincronizando mensagens…')).toBeTruthy();
+    expect(dialog.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('64');
+
+    state.historySync = { ...initialSync, status: 'COMPLETED', progress: 100 };
+    rerender(tabView());
+    expect(dialog.getByText('Sincronização das mensagens concluída.')).toBeTruthy();
+    expect(dialog.queryByRole('progressbar')).toBeNull();
   });
 
   it('opens the form when there is an available slot', async () => {

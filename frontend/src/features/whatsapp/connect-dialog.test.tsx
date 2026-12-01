@@ -58,12 +58,15 @@ const rotatedTicket: WhatsAppConnectionTicket = {
   updatedAt: '2026-10-29T10:00:45.000Z',
 };
 
-function renderDialog(ticket: WhatsAppConnectionTicket | null = firstTicket) {
+function renderDialog(
+  ticket: WhatsAppConnectionTicket | null = firstTicket,
+  initialInstance = instance,
+) {
   return render(
     <ConnectDialog
       open
       onOpenChange={() => undefined}
-      instance={instance}
+      instance={initialInstance}
       ticket={ticket}
       regenerating={false}
       onRegenerate={() => undefined}
@@ -121,11 +124,39 @@ describe('ConnectDialog', () => {
     expect(screen.queryByText('Aguardando conexão…')).toBeNull();
   });
 
-  it('confirms the connection once the backend reports CONNECTED', () => {
+  it('confirms the connection and shows an indeterminate bar before history events arrive', () => {
     state.status = 'CONNECTED';
     renderDialog();
 
     expect(screen.getByText('WhatsApp conectado com sucesso.')).toBeTruthy();
+    expect(screen.getByText('Aguardando o início da sincronização das mensagens…')).toBeTruthy();
+    expect(screen.getByRole('progressbar').hasAttribute('aria-valuenow')).toBe(false);
+    expect(screen.queryByText(/leia o QR code/)).toBeNull();
     expect(screen.queryByRole('button', { name: /Gerar novo QR/ })).toBeNull();
+  });
+
+  it('waits for a new history update after pairing if the previous sync had finished', () => {
+    state.status = 'CONNECTED';
+    renderDialog(firstTicket, {
+      ...instance,
+      historySync: { ...instance.historySync, status: 'COMPLETED', progress: 100 },
+    });
+
+    expect(screen.getByText('Aguardando o início da sincronização das mensagens…')).toBeTruthy();
+    expect(screen.getByRole('progressbar').hasAttribute('aria-valuenow')).toBe(false);
+    expect(screen.queryByText('Sincronização das mensagens concluída.')).toBeNull();
+  });
+
+  it('keeps the connection confirmed when history synchronization fails', () => {
+    state.status = 'CONNECTED';
+    renderDialog({ ...firstTicket, status: 'CONNECTED' }, {
+      ...instance,
+      historySync: { ...instance.historySync, status: 'FAILED', error: 'provider_error' },
+    });
+
+    expect(screen.getByText('WhatsApp conectado com sucesso.')).toBeTruthy();
+    expect(screen.getByText('Não foi possível confirmar a sincronização das mensagens.')).toBeTruthy();
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(screen.queryByText('provider_error')).toBeNull();
   });
 });

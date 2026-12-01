@@ -2,6 +2,12 @@ export type WhatsAppInstanceStatus = 'CONNECTED' | 'CONNECTING' | 'DISCONNECTED'
 
 export type ConversationStatus = 'OPEN' | 'CLOSED';
 
+export interface ConversationStore {
+  id: string;
+  name: string;
+  whatsappInstanceId: string | null;
+}
+
 export type MessageDirection = 'INBOUND' | 'OUTBOUND';
 
 export type MessageStatus = 'RECEIVED' | 'PENDING' | 'SENT' | 'DELIVERED' | 'READ' | 'FAILED';

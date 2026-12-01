@@ -3,8 +3,10 @@ import { useLocation } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { playNotificationSound, primeNotificationSound } from '@/lib/notification-sound';
 import { attendanceKeys, useUnreadCount } from '@/features/attendance/queries';
+import { useEnabledModules } from '@/features/modules/queries';
 import { useNotificationStore } from '@/stores/notification-store';
 import { useRealtime } from '@/providers/use-realtime';
+import { MODULE_KEYS } from '@/types/modules';
 
 const BASE_TITLE = 'OrderUp CRM';
 const ATTENDANCE_PATH = '/atendimento/conversas';
@@ -27,7 +29,9 @@ export function useMessageNotifications(): void {
 
   const tabBadgeEnabled = useNotificationStore((state) => state.tabBadgeEnabled);
   const soundEnabled = useNotificationStore((state) => state.soundEnabled);
-  const unreadCount = useUnreadCount().data?.total ?? 0;
+  const attendanceEnabled = useEnabledModules().data?.includes(MODULE_KEYS.ATTENDANCE) === true;
+  const unread = useUnreadCount(attendanceEnabled);
+  const unreadCount = attendanceEnabled ? unread.data?.total ?? 0 : 0;
 
   const onAttendance = location.pathname === ATTENDANCE_PATH;
   const activeConversationId = new URLSearchParams(location.search).get('conversation');
@@ -51,7 +55,7 @@ export function useMessageNotifications(): void {
   }, []);
 
   useEffect(() => {
-    if (!socket) {
+    if (!socket || !attendanceEnabled) {
       return;
     }
 
@@ -80,5 +84,5 @@ export function useMessageNotifications(): void {
       socket.off('message.created', handleMessage);
       socket.off('conversation.updated', refreshUnread);
     };
-  }, [socket, onAttendance, activeConversationId, soundEnabled, queryClient]);
+  }, [socket, attendanceEnabled, onAttendance, activeConversationId, soundEnabled, queryClient]);
 }

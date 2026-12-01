@@ -26,6 +26,7 @@ interface PrismaMock {
     findFirst: ReturnType<typeof vi.fn>;
     findMany: ReturnType<typeof vi.fn>;
     findUnique: ReturnType<typeof vi.fn>;
+    findUniqueOrThrow: ReturnType<typeof vi.fn>;
     create: ReturnType<typeof vi.fn>;
     update: ReturnType<typeof vi.fn>;
     updateMany: ReturnType<typeof vi.fn>;
@@ -54,6 +55,7 @@ function createService(): {
       findFirst: vi.fn(),
       findMany: vi.fn().mockResolvedValue([]),
       findUnique: vi.fn(),
+      findUniqueOrThrow: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
@@ -247,7 +249,7 @@ describe('MembershipsService', () => {
     const { service, prisma, storeAccess } = createService();
     prisma.tenantUser.findFirst.mockResolvedValue({ id: 'member-2', role: 'USER', active: true });
     prisma.store.count.mockResolvedValue(2);
-    prisma.tenantUser.update.mockResolvedValue({
+    prisma.tenantUser.findUniqueOrThrow.mockResolvedValue({
       id: 'member-2', userId: 'user-2', role: 'USER', active: true,
       user: { name: 'U', email: 'u@x.com' },
       storeAccess: [{ storeId: 'store-1' }, { storeId: 'store-2' }],
@@ -270,9 +272,10 @@ describe('MembershipsService', () => {
     const { service, prisma, storeAccess } = createService();
     prisma.tenantUser.findFirst.mockResolvedValue({ id: 'member-2', role: 'USER', active: true });
     prisma.module.findMany.mockResolvedValue([{ id: 'module-crm' }, { id: 'module-deliveries' }]);
-    prisma.tenantUser.update.mockResolvedValue({
+    prisma.tenantUser.findUniqueOrThrow.mockResolvedValue({
       id: 'member-2', userId: 'user-2', role: 'USER', active: true,
       user: { name: 'U', email: 'u@x.com' }, storeAccess: [],
+      moduleAccessRestricted: true,
       moduleAccess: [{ module: { key: 'crm' } }, { module: { key: 'deliveries' } }],
     });
 
@@ -288,6 +291,7 @@ describe('MembershipsService', () => {
     ] });
     expect(storeAccess.refreshRealtimeRooms).toHaveBeenCalledWith(context.tenantId, 'member-2', 'user-2', 'USER');
     expect(result.moduleKeys).toEqual(['crm', 'deliveries']);
+    expect(result.moduleAccessRestricted).toBe(true);
   });
 
   it('rejects unknown or internal modules', async () => {

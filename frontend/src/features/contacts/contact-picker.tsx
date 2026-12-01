@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Check, ChevronsUpDown, Loader2, RefreshCw, Search, X } from 'lucide-react';
+import { UserAvatar } from '@/components/common/user-avatar';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -17,6 +18,7 @@ interface ContactPickerProps {
   selectedContact?: ContactPickerOption | null;
   placeholder?: string;
   searchPlaceholder?: string;
+  showAvatars?: boolean;
   disabled?: boolean;
 }
 
@@ -27,6 +29,7 @@ export function ContactPicker({
   selectedContact,
   placeholder = 'Selecione um contato',
   searchPlaceholder = 'Buscar por nome ou telefone',
+  showAvatars = false,
   disabled = false,
 }: ContactPickerProps) {
   const [open, setOpen] = useState(false);
@@ -62,7 +65,7 @@ export function ContactPicker({
   };
 
   return (
-    <Popover open={open} onOpenChange={(nextOpen) => { setOpen(nextOpen); if (!nextOpen) setSearch(''); }}>
+    <Popover modal open={open} onOpenChange={(nextOpen) => { setOpen(nextOpen); if (!nextOpen) setSearch(''); }}>
       <PopoverTrigger asChild>
         <Button
           id={id}
@@ -79,8 +82,8 @@ export function ContactPicker({
           <ChevronsUpDown className="ml-2 size-4 shrink-0 text-muted-foreground" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-[var(--radix-popover-trigger-width)] min-w-72 p-0">
-        <div className="border-b border-border p-2">
+      <PopoverContent align="start" className="flex max-h-[var(--radix-popover-content-available-height)] w-[var(--radix-popover-trigger-width)] min-w-72 flex-col p-0">
+        <div className="shrink-0 border-b border-border p-2">
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
@@ -106,7 +109,7 @@ export function ContactPicker({
           </div>
         </div>
 
-        <div role="listbox" className="max-h-64 overflow-y-auto p-1 scrollbar-thin">
+        <div role="listbox" className="min-h-0 max-h-64 overflow-y-auto overscroll-contain p-1 scrollbar-thin">
           {contacts.isPending ? (
             <p className="px-3 py-6 text-center text-sm text-muted-foreground">Carregando contatos…</p>
           ) : contacts.isError ? (
@@ -134,6 +137,11 @@ export function ContactPicker({
                 )}
               >
                 <Check className={cn('size-4 shrink-0 text-primary', contact.id !== value && 'invisible')} />
+                {showAvatars ? (
+                  <span aria-hidden="true">
+                    <UserAvatar name={contact.name} src={contact.avatarUrl} />
+                  </span>
+                ) : null}
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-medium">{contact.name}</span>
                   {contact.phone ? <span className="block truncate text-xs text-muted-foreground">{contact.phone}</span> : null}

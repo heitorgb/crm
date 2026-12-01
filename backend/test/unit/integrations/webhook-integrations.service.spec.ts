@@ -32,6 +32,7 @@ function storedIntegration(overrides: Record<string, unknown> = {}) {
     whatsappInstanceId: 'instance-1',
     groupJid: '120363000000000000@g.us',
     groupName: 'Grupo Teste',
+    additionalGroups: [],
     secretHash: hashWebhookSecret('whk_secret'),
     secretHint: 'cret',
     active: true,

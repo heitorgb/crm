@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { Link, MemoryRouter, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 const mocks = vi.hoisted(() => ({
@@ -60,6 +60,29 @@ async function fillManualOrder() {
 }
 
 describe('Novo pedido manual', () => {
+  it('opens from the menu while already on deliveries and removes the URL parameter when closed', () => {
+    function CurrentSearch() {
+      return <output>{useLocation().search}</output>;
+    }
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter initialEntries={['/entregas']}>
+        <Link to="/entregas?novo=1">Novo pedido</Link>
+        <CurrentSearch />
+        <QueryClientProvider client={queryClient}><StoreOrdersPage /></QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole('link', { name: 'Novo pedido' }));
+    expect(screen.getByRole('dialog', { name: 'Novo pedido manual' })).toBeTruthy();
+    expect(screen.getByText('?novo=1')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByText('?novo=1')).toBeNull();
+  });
+
   it('sends the message before creating the order', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(<MemoryRouter><QueryClientProvider client={queryClient}><StoreOrdersPage /></QueryClientProvider></MemoryRouter>);
@@ -70,6 +93,7 @@ describe('Novo pedido manual', () => {
     expect(mocks.startConversation).toHaveBeenCalledWith({ contactId: 'contact-1', whatsappInstanceId: 'instance-1' });
     expect(mocks.sendMessage).toHaveBeenCalledWith('conversation-1', 'Texto enviado ao contato', false);
     expect(mocks.sendMessage.mock.invocationCallOrder[0]).toBeLessThan(mocks.createOrder.mock.invocationCallOrder[0]);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
   it('does not resend the message when saving the order is retried', async () => {

@@ -85,8 +85,8 @@ Módulo NestJS `src/modules/modules/`:
 
 ### Proteção de operações (não apenas da UI)
 
-- `conversations`, `quick-replies` (respostas rápidas) e `scheduled-messages` → `attendance`;
-  `contacts` → `contacts`.
+- `conversations`, `quick-replies` (respostas rápidas) e `scheduled-messages` → `attendance`.
+- `contacts` e `customers` → `contacts`.
 - `leads` (oportunidades/pipelines) e `tags` (etiquetas) → `crm`.
 - `billing` (cobranças/recorrências) → `billing.charges`.
 - `billing` (settings, lembretes, envio manual) → `billing.collection`.
@@ -118,17 +118,24 @@ Endpoints de saúde, autenticação e administração nunca são bloqueados.
 
 ## Módulos por usuário (implementado)
 
-Além da disponibilidade por organização, um admin pode limitar um membro `USER` a alguns módulos em
-**Configurações → Equipe → Módulos** (`tenant_user_modules`, migration
-`20261121120000_tenant_user_module_access`).
+Em **Configurações → Equipe → Editar acesso**, um `OWNER` ou `ADMIN` escolhe os módulos que cada
+membro `USER` da organização pode abrir e usar.
 
-- `OWNER`, `ADMIN` e membros `USER` **sem** módulos marcados usam todos os módulos ligados na
-  organização. Módulos `controllable = false` nunca são restringidos.
+- **Todos os módulos habilitados na organização** herda o acesso da empresa, inclusive módulos
+  habilitados no futuro. É o padrão dos membros novos. `OWNER` e `ADMIN` sempre herdam esse acesso.
+- **Apenas os módulos selecionados** libera os módulos marcados que estiverem habilitados na
+  empresa. Com a seleção vazia, o membro fica sem acesso aos módulos controláveis. A lista é
+  preservada quando a empresa desativa temporariamente um módulo. Módulos internos
+  (`controllable = false`) seguem disponíveis.
 - `ModuleEnabledGuard` checa primeiro a organização (`403 MODULE_DISABLED`) e depois o membro
   (`403 MODULE_FORBIDDEN`). `GET /api/modules/enabled` devolve só os módulos que o membro pode usar,
   então menu e `ModuleRoute` seguem a mesma regra.
-- `GET /api/modules/grantable` (admin) lista os módulos que podem ser liberados: ligados na
-  organização e controláveis. `PATCH /api/members/:id` aceita `moduleKeys`.
+- `GET /api/modules/grantable` lista os módulos controláveis habilitados na organização para
+  administradores. `PATCH /api/members/:id` aceita `moduleAccessRestricted` e `moduleKeys`.
+  Para clientes que enviam só `moduleKeys`, uma lista vazia restaura a herança e uma lista com
+  itens restringe o acesso. `GET /api/members` devolve o modo e a lista de cada membro.
+- Ao entrar pelo login, o usuário abre Atendimento se tiver acesso. Sem Atendimento, a entrada
+  abre o primeiro módulo disponível no menu ou Meu perfil se nenhum módulo tiver página própria.
 - Sem `attendance`, o membro não entra nas salas realtime de conversa nem recebe push de mensagens;
   sem `deliveries`, não recebe lembretes de separação. Ao mudar módulos ou lojas, o usuário recebe
   `member.access-updated` e o frontend recarrega os dados.
@@ -141,9 +148,9 @@ Além da disponibilidade por organização, um admin pode limitar um membro `USE
 ## Cache e consistência
 
 Não há camada de cache de permissões/navegação no backend: a leitura é sempre do PostgreSQL. No
-frontend, o TanStack Query usa chave por tenant (`['modules','enabled',tenantId]`); a mutação
-administrativa invalida `['modules']`. Sessões abertas são bloqueadas imediatamente pela API pelo
-`ModuleEnabledGuard`; o menu é atualizado no próximo refetch (foco da janela/revalidação).
+frontend, o TanStack Query usa chave por empresa e usuário (`['modules','enabled',tenantId,userId]`).
+O `ModuleEnabledGuard` aplica a alteração às sessões abertas na próxima chamada à API. O evento
+`member.access-updated` atualiza o menu após mudanças no acesso individual.
 
 ## Migrations
 
@@ -153,3 +160,7 @@ funcionalidade é desativada. Aplicar com `npm run prisma:deploy` (ou `npm run p
 
 `20261105110000_deliveries_module` adiciona Entregas ao catálogo. O módulo começa habilitado
 para organizações sem configuração explícita e pode ser desativado no painel da plataforma.
+
+`20261121120000_tenant_user_module_access` cria `tenant_user_modules`.
+`20261129120000_explicit_member_module_access` adiciona o modo de acesso ao vínculo e marca como
+restritos os membros que já tinham módulos selecionados.

@@ -1,5 +1,6 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiRequestBlob } from '@/lib/api-client';
+import { useAuthStore } from '@/stores/auth-store';
 import type { BulkMediaBatch } from '@/types/bulk-media';
 import {
   attachmentPath,
@@ -11,6 +12,7 @@ import {
 export const attendanceKeys = {
   all: ['attendance'] as const,
   conversationLists: ['attendance', 'conversations'] as const,
+  stores: ['attendance', 'stores'] as const,
   conversations: (params: ListConversationsParams) =>
     ['attendance', 'conversations', params] as const,
   conversation: (id: string) => ['attendance', 'conversation', id] as const,
@@ -51,8 +53,20 @@ export function useConversations(params: ListConversationsParams = {}) {
     refetchInterval: 15000,
     placeholderData: (previous, previousQuery) => {
       const previousParams = previousQuery?.queryKey[2] as ListConversationsParams | undefined;
-      return previousParams?.archived === params.archived ? previous : undefined;
+      return previousParams?.archived === params.archived && previousParams?.storeId === params.storeId
+        ? previous
+        : undefined;
     },
+  });
+}
+
+export function useConversationStores() {
+  const tenantId = useAuthStore((state) => state.session?.tenant.id);
+  const userId = useAuthStore((state) => state.session?.user.id);
+  return useQuery({
+    queryKey: [...attendanceKeys.stores, tenantId, userId],
+    queryFn: () => attendanceService.listStores(),
+    enabled: Boolean(tenantId && userId),
   });
 }
 
@@ -76,10 +90,11 @@ export function useUpdateConversationTags() {
   });
 }
 
-export function useUnreadCount() {
+export function useUnreadCount(enabled = true) {
   return useQuery({
     queryKey: attendanceKeys.unreadCount,
     queryFn: () => attendanceService.unreadCount(),
+    enabled,
     refetchInterval: 30000,
   });
 }

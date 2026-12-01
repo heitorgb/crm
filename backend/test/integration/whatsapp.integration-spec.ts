@@ -1513,6 +1513,54 @@ describe('WhatsApp attendance (integration)', () => {
       expect(evolution.sent).toHaveLength(0);
     });
 
+    it.each([
+      ['messages.upsert', 5],
+      ['messages.set', 'HD_VIDEO_DUAL_UPLOAD'],
+    ] as const)('keeps only the original video when the linked HD upload arrives first via %s', async (event, associationType) => {
+      const instanceName = `hd-video-${randomUUID()}`;
+      await createInstance(ownerA, instanceName);
+      const parentKey = { remoteJid: '5511999999999@s.whatsapp.net', fromMe: true, id: randomUUID() };
+      const messageTimestamp = Math.floor(Date.now() / 1000);
+      const hdUpload = {
+        key: { ...parentKey, id: randomUUID() },
+        messageType: 'associatedChildMessage',
+        messageTimestamp: messageTimestamp + 2,
+        message: {
+          messageContextInfo: { messageAssociation: { associationType, parentMessageKey: parentKey } },
+          associatedChildMessage: { message: { videoMessage: { mimetype: 'video/mp4' } } },
+        },
+      };
+      const originalVideo = {
+        key: parentKey,
+        messageType: 'videoMessage',
+        messageTimestamp,
+        message: { videoMessage: { mimetype: 'video/mp4', caption: 'Vídeo original' } },
+      };
+      const postVideo = (data: typeof hdUpload | typeof originalVideo) =>
+        postWebhook({ event, instance: instanceName, data: event === 'messages.set' ? [data] : data });
+
+      const linked = await postVideo(hdUpload);
+      expect(linked.statusCode).toBe(200);
+      if (event === 'messages.upsert') {
+        expect(linked.json()).toMatchObject({ accepted: true, ignored: 'associated_hd_video' });
+      }
+      expect(await prisma.conversation.count({ where: { tenantId: ownerA.tenantId } })).toBe(0);
+
+      expect((await postVideo(originalVideo)).statusCode).toBe(200);
+      expect((await postVideo(hdUpload)).statusCode).toBe(200);
+
+      const stored = await prisma.message.findMany({
+        where: { tenantId: ownerA.tenantId },
+        select: { externalMessageId: true, type: true, direction: true, content: true },
+      });
+      expect(stored).toEqual([{
+        externalMessageId: parentKey.id,
+        type: 'VIDEO',
+        direction: 'OUTBOUND',
+        content: 'Vídeo original',
+      }]);
+    });
+
     it('imports recent messages.set history, filters old messages and deduplicates', async () => {
       const instanceName = `history-${randomUUID()}`;
       await createInstance(ownerA, instanceName);

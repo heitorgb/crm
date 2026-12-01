@@ -19,7 +19,7 @@ describe('buildSeparationReminderPush', () => {
     ]);
 
     expect(push.title).toBe('2 pedidos aguardando separação');
-    expect(push.body).toBe('Abra o Acompanhamento para ver os pedidos atrasados.');
+    expect(push.body).toBe('Abra Entregas para ver os pedidos atrasados.');
     expect(push.data.path).toBe('/entregas');
   });
 });

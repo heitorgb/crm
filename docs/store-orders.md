@@ -129,7 +129,7 @@ o status do pedido nem cria uma movimentação de status.
 
 | Status ao vincular | Comportamento |
 | --- | --- |
-| Pendente separação ou Separando | Salva o contato para os próximos avisos, sem enviar mensagem. |
+| Pendente ou Separando | Salva o contato para os próximos avisos, sem enviar mensagem. |
 | Separado | Envia o aviso de que o pedido está separado e pronto para envio. |
 | Em rota | Envia somente o aviso de que o pedido saiu para entrega. |
 | Observação ou Entregue | Salva o vínculo sem enviar aviso. |
@@ -154,16 +154,17 @@ incluir texto da mensagem, telefone ou credenciais.
 ## Tela de Entregas
 
 A rota `/entregas` mostra filtros por loja, busca por pedido/cliente, contadores por
-status e os 200 pedidos mais recentes. Os contadores consultam todos os pedidos
-filtrados; a lista tem limite explícito enquanto não houver paginação. Cada etapa,
-incluindo "Pendente separação", "Separando" e "Entregues", tem contagem e filtro próprios.
+status e os 200 pedidos em andamento mais recentes. Os pedidos entregues ficam fora da lista,
+da busca e dos contadores, com o registro de entrega preservado. Os filtros de loja exibem o logo
+ou as iniciais quando a imagem está indisponível. Os contadores consultam todos os pedidos filtrados.
+A lista tem limite explícito enquanto não houver paginação. Cada etapa em andamento, incluindo
+"Pendente" e "Separando", tem contagem e filtro próprios.
 A organização escolhe quais desses cards aparecem em **Configurações → Lojas**.
 Os cards visíveis dividem automaticamente a largura disponível na tela.
 Somente `OWNER` e `ADMIN` alteram a escolha; ela vale para todos os usuários da organização
-e é persistida no CRM. Ocultar um card não remove pedidos nem impede mudanças de status;
-a lista e a busca continuam mostrando todos os pedidos. Se o card usado como filtro for
-ocultado, a tela volta a exibir todos os pedidos. Mudanças são propagadas por realtime,
-com nova consulta periódica como recuperação.
+e é persistida no CRM. A lista e a busca incluem os pedidos em andamento de todos os status.
+Se o card usado como filtro for ocultado, a tela volta a exibir todos os pedidos em andamento.
+Mudanças são propagadas por realtime, com nova consulta periódica como recuperação.
 A lista é exibida em uma área com rolagem para não aumentar indefinidamente a página.
 
 Novos pedidos e mudanças de status emitem `store-order.updated` apenas à sala do
@@ -174,16 +175,19 @@ consulta novamente a cada 30 segundos para recuperar eventos perdidos.
 
 Em **Configurações → Lojas**, administradores podem definir um prazo de 5 a 1.440 minutos
 desde a aprovação. A verificação a cada minuto marca como **Atrasado** os pedidos ainda
-em **Pendente separação** ou **Separando** e tenta enviar o push aos aparelhos elegíveis.
+em **Pendente** ou **Separando** e tenta enviar o push aos aparelhos elegíveis.
 O WhatsApp usa esse mesmo prazo como intervalo entre avisos. Com 5 minutos configurados, por exemplo,
 o primeiro aviso é devido após 5 minutos da aprovação e o próximo após 5 minutos do último envio,
-enquanto o pedido ainda estiver em **Pendente separação** ou **Separando**. O prazo em branco
+enquanto o pedido ainda estiver em **Pendente** ou **Separando**. O prazo em branco
 desativa o lembrete para a loja.
 
 Para enviar também pelo WhatsApp, vincule uma instância conectada à loja. Em **Destinatários do lembrete
 por WhatsApp**, abra **Escolher contatos**, busque por nome ou telefone, marque até 20 contatos e clique
-em **Salvar destinatários**. A lista vem da agenda do WhatsApp vinculado à loja e mostra contatos individuais
-com número discável. A API valida novas escolhas na agenda da instância. Somente administradores com acesso
+em **Salvar destinatários**. A agenda inclui apenas contatos com número discável cujo identificador de instância
+corresponde ao WhatsApp conectado da loja. Números que a Evolution identifica apenas como participantes
+de grupos ou contatos não salvos ficam fora. Números repetidos aparecem uma vez, com foto de perfil
+quando disponível. A foto também aparece nos destinatários selecionados. A API aplica o mesmo filtro
+ao validar novas escolhas. Somente administradores com acesso
 ao módulo podem consultar a agenda do lembrete (`GET /api/store-orders/stores/:storeId/reminder-contacts`)
 e editar os destinatários. Destinatários já salvos podem ser removidos mesmo com a instância desconectada.
 Ao trocar o WhatsApp vinculado, selecione os destinatários na agenda da nova instância.
@@ -208,9 +212,9 @@ envio por WhatsApp.
 
 ### Pedido manual e detalhe
 
-No celular, o botão "Novo pedido" fica abaixo do título. O menu lateral destaca
-"Acompanhamento" na listagem e "Novo pedido" enquanto o formulário está aberto
-em `/entregas?novo=1`.
+Na tela **Entrega**, o botão flutuante de **+** no canto inferior direito abre o formulário.
+No celular, ele fica acima da navegação inferior. O menu lateral destaca **Entrega** na
+listagem e **Novo pedido** enquanto o formulário está aberto em `/entregas?novo=1`.
 
 O formulário exige loja, contato do tenant, WhatsApp conectado e texto.
 No celular, o formulário fica dentro da altura visível e rola internamente quando

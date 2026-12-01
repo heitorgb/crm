@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 const mocks = vi.hoisted(() => ({ apiRequest: vi.fn() }));
@@ -12,9 +12,15 @@ vi.mock('./store-logo', () => ({ StoreLogo: () => null }));
 
 import { StoresSettingsTab } from './stores-settings-tab';
 
-afterEach(() => { cleanup(); vi.resetAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.resetAllMocks(); });
 
 it('saves and clears the WhatsApp recipients for an individual store', async () => {
+  vi.spyOn(window, 'Image').mockImplementation(function () {
+    const image = document.createElement('img');
+    Object.defineProperties(image, { complete: { value: true }, naturalWidth: { value: 32 } });
+    return image;
+  });
+  const avatarUrl = 'https://example.com/ana.jpg';
   const store = {
     id: 'store-1', name: 'Loja 1', externalCode: 'loja-1', deliveryConfirmationMode: 'AUTOMATIC',
     whatsappInstanceId: 'instance-1', separationReminderMinutes: 10, separationReminderWhatsAppRecipients: ['5511912345678'],
@@ -24,9 +30,9 @@ it('saves and clears the WhatsApp recipients for an individual store', async () 
     if (path === '/store-orders/stores/manage') return Promise.resolve([store]);
     if (path === '/store-orders/stores/store-1/reminder-contacts') {
       return Promise.resolve([
-        { name: 'Ana', phone: '5511912345678' },
-        { name: 'Júlia', phone: '5521912345678' },
-        { name: 'Bruno', phone: '5531912345678' },
+        { name: 'Ana', phone: '5511912345678', avatarUrl },
+        { name: 'Júlia', phone: '5521912345678', avatarUrl: null },
+        { name: 'Bruno', phone: '5531912345678', avatarUrl: null },
       ]);
     }
     if (path === '/store-orders/stores/store-1' && options) {
@@ -40,6 +46,11 @@ it('saves and clears the WhatsApp recipients for an individual store', async () 
 
   fireEvent.click(await screen.findByText('Escolher contatos'));
   expect(await screen.findByRole('checkbox', { name: /Ana/, checked: true })).toBeTruthy();
+  const agenda = within(screen.getByRole('list', { name: 'Contatos da agenda' }));
+  expect(agenda.getByRole('img', { hidden: true }).getAttribute('src')).toBe(avatarUrl);
+  expect(agenda.getByText('B')).toBeTruthy();
+  const selected = within(screen.getByRole('list', { name: 'Destinatários selecionados' }));
+  expect(selected.getByRole('img', { hidden: true }).getAttribute('src')).toBe(avatarUrl);
   const search = screen.getByRole('textbox', { name: 'Buscar na agenda do WhatsApp' });
   fireEvent.change(search, { target: { value: 'julia' } });
   expect(screen.queryByRole('checkbox', { name: /Bruno/ })).toBeNull();

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronsUpDown, X } from 'lucide-react';
+import { UserAvatar } from '@/components/common/user-avatar';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -13,6 +14,7 @@ const PAGE_SIZE = 50;
 interface ReminderContact {
   name: string;
   phone: string;
+  avatarUrl: string | null;
 }
 
 interface Props {
@@ -86,7 +88,7 @@ export function ReminderRecipientsPicker({ storeId, instanceId, recipients, pend
               <p className="p-3 text-sm text-muted-foreground">{searchName ? 'Nenhum contato encontrado.' : 'A agenda do WhatsApp está vazia.'}</p>
             ) : (
               <ul aria-label="Contatos da agenda" className="mt-1 max-h-64 overflow-y-auto scrollbar-thin">
-                {matches.slice(0, limit).map(({ name, phone }) => {
+                {matches.slice(0, limit).map(({ name, phone, avatarUrl }) => {
                   const checked = selected.includes(phone);
                   return (
                     <li key={phone}>
@@ -94,6 +96,7 @@ export function ReminderRecipientsPicker({ storeId, instanceId, recipients, pend
                         <input type="checkbox" className="size-4 shrink-0 accent-primary" checked={checked}
                           disabled={pending || (!checked && selected.length >= MAX_RECIPIENTS)}
                           onChange={() => checked ? remove(phone) : setSelected((current) => [...current, phone])} />
+                        <span aria-hidden="true"><UserAvatar name={name} src={avatarUrl} /></span>
                         <span className="min-w-0">
                           <span className="block truncate text-sm font-medium">{name === phone ? `+${phone}` : name}</span>
                           {name !== phone && <span className="block truncate text-xs text-muted-foreground">+{phone}</span>}
@@ -114,10 +117,12 @@ export function ReminderRecipientsPicker({ storeId, instanceId, recipients, pend
       {selected.length > 0 && (
         <ul aria-label="Destinatários selecionados" className="flex flex-wrap gap-2">
           {selected.map((phone) => {
-            const name = contactsByPhone.get(phone)?.name;
+            const contact = contactsByPhone.get(phone);
+            const name = contact?.name;
             const label = name && name !== phone ? name : `+${phone}`;
             return (
-              <li key={phone} className="flex max-w-full items-center gap-1 rounded-full bg-muted py-0.5 pl-2.5 pr-1 text-xs">
+              <li key={phone} className="flex max-w-full items-center gap-1.5 rounded-full bg-muted py-0.5 pl-0.5 pr-1 text-xs">
+                <span aria-hidden="true"><UserAvatar name={label} src={contact?.avatarUrl} className="size-6" /></span>
                 <span className="min-w-0 truncate">{label}</span>
                 <button type="button" aria-label={`Remover ${label}`} className="rounded-full p-1 hover:bg-surface-hover" onClick={() => remove(phone)} disabled={pending}>
                   <X className="size-3" aria-hidden="true" />

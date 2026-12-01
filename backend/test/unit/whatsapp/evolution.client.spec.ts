@@ -177,6 +177,48 @@ describe('EvolutionClient.fetchInstances', () => {
   });
 });
 
+describe('EvolutionClient.findContacts with instance verification', () => {
+  it('keeps only contacts explicitly assigned to the named connected instance', async () => {
+    const { client, fetchMock } = createClient();
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => [
+        { id: 'other-id', name: 'outra-loja', connectionStatus: 'open' },
+        { id: 'store-id', name: 'loja', connectionStatus: 'open' },
+      ],
+    }).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ contacts: [
+        { instanceId: 'store-id', remoteJid: '5511999999999@s.whatsapp.net', pushName: 'Ana', profilePicUrl: 'https://example.com/ana.jpg' },
+        { instanceId: 'other-id', remoteJid: '5511888888888@s.whatsapp.net', pushName: 'Bruna' },
+        { remoteJid: '5511777777777@s.whatsapp.net', pushName: 'Carla' },
+        { instanceId: 'store-id', remoteJid: '5511666666666@s.whatsapp.net', type: 'group_member' },
+        { instanceId: 'store-id', remoteJid: '5511555555555@s.whatsapp.net', isSaved: false },
+      ] }),
+    });
+
+    await expect(client.findContacts('loja', { verifyInstance: true })).resolves.toEqual([
+      { jid: '5511999999999@s.whatsapp.net', name: 'Ana', avatarUrl: 'https://example.com/ana.jpg' },
+    ]);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      'http://evolution.local/instance/fetchInstances?instanceName=loja',
+      'http://evolution.local/chat/findContacts/loja',
+    ]);
+  });
+
+  it.each([
+    { id: 'store-id', name: 'outra-loja', connectionStatus: 'open' },
+    { name: 'loja', connectionStatus: 'open' },
+    { id: 'store-id', name: 'loja', connectionStatus: 'close' },
+  ])('does not load contacts when the provider cannot confirm the connected instance (%j)', async (instance) => {
+    const { client, fetchMock } = createClient();
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => [instance] });
+
+    await expect(client.findContacts('loja', { verifyInstance: true })).rejects.toMatchObject({ code: 'EVOLUTION_REQUEST_FAILED' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('EvolutionClient provider error details', () => {
   it('keeps the provider reason for logs, masks phone numbers and keeps the public message', async () => {
     const { client, fetchMock } = createClient();

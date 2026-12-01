@@ -41,6 +41,8 @@ Configure em **Settings → Secrets and variables → Actions**:
 | `DEPLOY_PATH`     | variable | não         | Caminho do repositório no servidor (default `/home/crm`). |
 | `UPDATE_EVOLUTION` | variable | não        | `1` baixa/recria a Evolution (default `0`).          |
 | `EVOLUTION_API_VERSION` | variable | não    | Tag da Evolution (ex.: `2.3.8`). Vazio usa o `.env`/default do compose. |
+| `CRM_WEBHOOK_URL_GUSTAVO` | secret | não | URL do webhook que recebe o aviso de atualização enviado ao cliente. |
+| `CRM_WEBHOOK_TOKEN_GUSTAVO` | secret | não | Credencial Bearer desse webhook. |
 
 > A chave deve ser dedicada ao deploy e, de preferência, restrita no servidor.
 >
@@ -132,6 +134,27 @@ Serviços e portas do `docker-compose.prod.yml`:
 
 O frontend é servido na mesma origem do backend (proxy nginx), então `VITE_API_BASE_URL` deve ficar
 **vazio** (default) no build.
+
+## Aviso ao cliente em atualizações da main
+
+`.github/workflows/notify-client-update.yml` envia uma mensagem amigável ("Nova atualização do CRM")
+para o webhook do cliente **somente quando código entra na `main` por merge**:
+
+- **Pull Request integrado na `main`** → uma mensagem com o título e o resumo (corpo) do PR;
+- **merge de branch empurrado direto na `main`** (commit `Merge branch ... into main`) → uma mensagem
+  com a lista dos commits incluídos no push.
+
+Não disparam mensagem: push na `main` sem merge, push em outras branches, fechamento de PR sem
+integração e os commits automáticos de merge/squash de PR (esses já são cobertos pelo evento
+`pull_request`, evitando duplicidade).
+
+O envio usa `POST .../api/integrations/webhooks/:id/execute` com `{ "message": "..." }`,
+`Authorization: Bearer <CRM_WEBHOOK_TOKEN_GUSTAVO>` e `Idempotency-Key`, conforme
+`docs/webhooks-integrations.md`. A mensagem ao cliente não inclui hash, nome de branch nem link.
+
+> O aviso é disparado no merge, em paralelo ao `deploy.yml` (não espera o deploy concluir). Se
+> `CRM_WEBHOOK_URL_GUSTAVO`/`CRM_WEBHOOK_TOKEN_GUSTAVO` não estiverem cadastrados, o workflow falha
+> com mensagem explícita.
 
 ## HTTPS
 

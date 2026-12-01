@@ -106,3 +106,18 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  notifications:
+    name: Notificações (testes)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Testes da formatação das notificações
+        run: node --test .github/scripts/notify-client-update.test.mjs

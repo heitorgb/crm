@@ -162,6 +162,10 @@ npm run build
 `.github/workflows/ci.yml` roda em push/PR: instala dependências, gera o Prisma Client, aplica
 migrations, e executa `lint`, `typecheck`, `test`, `test:e2e` e `build`. Não há etapa de deploy.
 
+`.github/workflows/commit-messages.yml` valida os commits adicionados em cada Pull Request
+(`base..head`) e executa os testes do validador. Commits históricos da `main` não são revalidados.
+O padrão de mensagens está em [CONTRIBUTING.md](../CONTRIBUTING.md).
+
 ## Estrutura de pastas
 
 ```text

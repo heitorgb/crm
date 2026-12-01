@@ -16,6 +16,7 @@ Contatos (histórico de conversas por contato)
 ## Documentação
 
 - [AGENTS.md](./AGENTS.md) — regras obrigatórias para agentes de IA e desenvolvedores.
+- [CONTRIBUTING.md](./CONTRIBUTING.md) — padrão de commits, validação e Pull Requests.
 - [docs/architecture.md](./docs/architecture.md) — visão geral da arquitetura.
 - [docs/database.md](./docs/database.md) — banco, modelagem e migrations.
 - [docs/billing.md](./docs/billing.md) — cobranças e lembretes por WhatsApp.

@@ -157,10 +157,50 @@ Antes de alterar arquivos:
 ## 7. Git
 
 - **Não fazer commits automaticamente.** Commits são uma ação explícita do usuário.
-- Não fazer `push`.
-- Não alterar branches.
+- Não fazer `push`, merge ou deploy sem autorização.
+- Não criar, trocar ou mesclar branches sem que a tarefa solicite.
 - Não apagar arquivos existentes sem necessidade; leia antes de modificar.
 - Nunca commitar `.env`, secrets ou credenciais.
+
+### 7.1 Mensagens de commits
+
+O padrão oficial completo está em [CONTRIBUTING.md](./CONTRIBUTING.md). Regras obrigatórias:
+
+- Formato do título: `tipo(escopo): descrição objetiva`.
+- Tipos permitidos: `feat`, `fix`, `refactor`, `perf`, `docs`, `test`, `chore`, `ci`, `style`.
+- O escopo é obrigatório, em minúsculas, e identifica o módulo ou a área afetada.
+- O título deve ser objetivo e descritivo; não use mensagens genéricas como `update`, `fix`,
+  `changes`, `ajustes`, `melhorias` ou `correções gerais`.
+- Sempre incluir um corpo com um breve resumo das alterações. O corpo é obrigatório para `feat`,
+  `fix`, `refactor` e `perf`; commits simples de `docs`, `test`, `chore`, `ci` e `style` podem ter
+  apenas o título.
+- Informar os módulos afetados no corpo (`Módulos afetados: ...`).
+- Explicar o impacto funcional quando aplicável (`Impacto: ...`).
+- Separar alterações funcionais de alterações exclusivamente internas em commits distintos quando
+  isso for possível.
+- Não afirmar que lint, typecheck, testes ou build passaram sem executá-los e conferir o resultado.
+- Não incluir informações sensíveis nos commits.
+- Validar antes de commitar:
+  `node .github/scripts/validate-commit-msg.mjs --file .git/COMMIT_EDITMSG`.
+
+Commits automáticos de merge e revert são gerados pelo Git e ignorados pela validação. O CI
+(`.github/workflows/commit-messages.yml`) valida apenas os commits adicionados pelo Pull Request;
+commits históricos da `main` não são revalidados.
+
+### 7.2 Pull Requests e comunicação ao cliente
+
+- Preencher o template em `.github/PULL_REQUEST_TEMPLATE.md`.
+- A mensagem de commit é documentação técnica; não é a comunicação enviada ao cliente.
+- A descrição do Pull Request é a comunicação comercial das novidades e deve ser escrita em
+  linguagem não técnica.
+- Organizar as novidades por módulo, nas categorias do template.
+- Não copiar títulos técnicos de commit para as categorias destinadas ao cliente; traduzir a
+  alteração em benefício.
+- Informações internas (refatorações, dependências, migrations, testes, CI, detalhes de
+  infraestrutura) devem ficar em **Alterações internas** e nunca aparecer na notificação.
+- Não incluir secrets, credenciais, hashes internos ou dados pessoais na descrição do PR.
+- Se não houver novidade visível ao cliente, deixar as categorias do cliente vazias e registrar o
+  trabalho em Alterações internas.
 
 ---
 

@@ -5,6 +5,8 @@
   - Use uma linha por novidade, começando com "-".
   - A descrição abaixo é enviada automaticamente aos clientes quando o PR é
     integrado na branch main. Por isso, foque no que muda na vida de quem usa o CRM.
+  - A mensagem de commit documenta a alteração tecnicamente. Não copie títulos
+    de commit para cá: traduza cada alteração em um benefício para o cliente.
   - Apague (ou deixe como está) as linhas de exemplo das categorias que não se
     aplicam: elas são ignoradas automaticamente.
   - Tudo em "Alterações internas" é ignorado e nunca chega ao cliente.

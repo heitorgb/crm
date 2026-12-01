@@ -32,6 +32,14 @@ class FakeEvolution {
   groupSubject: string | null = 'Grupo Notificações';
   private counter = 0;
 
+  reset() {
+    this.sent.length = 0;
+    this.sentMedia.length = 0;
+    this.failWith = undefined;
+    this.groupSubject = 'Grupo Notificações';
+    this.counter = 0;
+  }
+
   async findGroupInfos(_instance: string, groupJid: string) {
     if (!groupJid.endsWith('@g.us')) {
       return null;
@@ -130,10 +138,7 @@ describe('Webhook integrations (integration)', () => {
   });
 
   beforeEach(async () => {
-    evolution.sent.length = 0;
-    evolution.sentMedia.length = 0;
-    evolution.failWith = undefined;
-    evolution.groupSubject = 'Grupo Notificações';
+    evolution.reset();
     imageService.buffer = imageBuffer;
     imageService.failWith = undefined;
     imageService.urls.length = 0;
@@ -221,6 +226,71 @@ describe('Webhook integrations (integration)', () => {
     });
     expect(foreignRead.statusCode).toBe(404);
   });
+
+  it('saves, searches, replaces and executes all configured groups without replaying sends', async () => {
+    const instanceId = await createInstance(ownerA);
+    const secondGroupJid = '120363000000000001@g.us';
+    const thirdGroupJid = '120363000000000002@g.us';
+    const created = await createWebhook(ownerA, instanceId, {
+      groupJid: undefined,
+      groupJids: [GROUP_JID, secondGroupJid, thirdGroupJid],
+    });
+    expect(created.statusCode).toBe(201);
+    const { id, secret, groups } = created.json();
+    expect(groups.map((group: { groupJid: string }) => group.groupJid)).toEqual([
+      GROUP_JID, secondGroupJid, thirdGroupJid,
+    ]);
+
+    const found = await app.inject({
+      method: 'GET',
+      url: '/api/integrations/webhooks?search=000001%40g.us',
+      headers: authHeaders(ownerA),
+    });
+    expect(found.json().data).toEqual([expect.objectContaining({ id })]);
+
+    const updated = await app.inject({
+      method: 'PATCH',
+      url: `/api/integrations/webhooks/${id}`,
+      headers: authHeaders(ownerA),
+      payload: { groupJids: [secondGroupJid, thirdGroupJid] },
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json().groups.map((group: { groupJid: string }) => group.groupJid))
+      .toEqual([secondGroupJid, thirdGroupJid]);
+
+    const request = {
+      method: 'POST' as const,
+      url: `/api/integrations/webhooks/${id}/execute`,
+      headers: { authorization: `Bearer ${secret}`, 'idempotency-key': 'multi-group-order' },
+      payload: { message: 'Mensagem para dois grupos' },
+    };
+    const sent = await app.inject(request);
+    expect(sent.statusCode).toBe(200);
+    expect(sent.json().deliveries).toMatchObject([
+      { groupJid: secondGroupJid, status: 'SUCCESS' },
+      { groupJid: thirdGroupJid, status: 'SUCCESS' },
+    ]);
+    const replayed = await app.inject(request);
+    expect(replayed.json()).toEqual(sent.json());
+    expect(evolution.sent.map((message) => message.number)).toEqual([secondGroupJid, thirdGroupJid]);
+    expect(await prisma.conversation.count({
+      where: { tenantId: ownerA.tenantId, externalContactId: { in: [secondGroupJid, thirdGroupJid] } },
+    })).toBe(2);
+  });
+
+  it.each([
+    { groupJids: [] },
+    { groupJids: [GROUP_JID, GROUP_JID] },
+    { groupJids: [GROUP_JID, '5511999999999@s.whatsapp.net'] },
+  ])(
+    'rejects invalid or duplicate multi-group destinations (%j)',
+    async ({ groupJids }) => {
+      const instanceId = await createInstance(ownerA);
+      const response = await createWebhook(ownerA, instanceId, { groupJid: undefined, groupJids });
+
+      expect(response.statusCode).toBe(400);
+    },
+  );
 
   it('does not allow using an instance from another organization', async () => {
     const instanceA = await createInstance(ownerA);

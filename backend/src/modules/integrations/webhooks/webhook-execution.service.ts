@@ -17,7 +17,12 @@ import {
   EvolutionUnavailableError,
 } from '../../whatsapp/evolution/evolution.client.js';
 import type { ListWebhookExecutionsQueryDto } from './dto/webhook.dto.js';
-import { WEBHOOK_MAX_CAPTION_LENGTH } from './dto/webhook.dto.js';
+import { WEBHOOK_GROUP_JID_PATTERN, WEBHOOK_MAX_CAPTION_LENGTH } from './dto/webhook.dto.js';
+import {
+  WEBHOOK_GROUPS_INCLUDE,
+  webhookDestinations,
+  type WebhookDestination,
+} from './webhook-integrations.service.js';
 import { WebhookImageService } from './webhook-image.service.js';
 import {
   WebhookExecutionFailedError,
@@ -48,13 +53,29 @@ export interface ExecuteWebhookInput {
   ip: string;
 }
 
-export interface WebhookExecutionResult {
-  ok: true;
-  executionId: string;
-  status: WebhookExecutionStatus;
+type SentWebhookMessage = {
   externalMessageId: string | null;
   messageId: string | null;
   conversationId: string | null;
+};
+
+type WebhookDelivery = WebhookDestination &
+  (
+    | ({ status: 'SUCCESS' } & SentWebhookMessage)
+    | { status: 'FAILED'; errorCode: string; errorMessage: string }
+  );
+
+interface WebhookSender {
+  id: string;
+  tenantId: string;
+  instance: { id: string; instanceName: string };
+}
+
+export interface WebhookExecutionResult extends SentWebhookMessage {
+  ok: true;
+  executionId: string;
+  status: WebhookExecutionStatus;
+  deliveries?: Prisma.JsonArray;
 }
 
 export interface WebhookExecutionView {
@@ -65,6 +86,7 @@ export interface WebhookExecutionView {
   conversationId: string | null;
   errorCode: string | null;
   errorMessage: string | null;
+  deliveries?: Prisma.JsonArray;
   createdAt: Date;
 }
 
@@ -86,6 +108,7 @@ export class WebhookExecutionService {
     const integration = await this.prisma.webhookIntegration.findFirst({
       where: { id: input.webhookId, deletedAt: null },
       include: {
+        additionalGroups: WEBHOOK_GROUPS_INCLUDE,
         instance: {
           select: {
             id: true,
@@ -120,18 +143,17 @@ export class WebhookExecutionService {
         'A instância do WhatsApp está desconectada. Reconecte o número para enviar mensagens.',
       );
     }
-    if (!isGroupJid(integration.groupJid)) {
-      throw new WebhookGroupInvalidError('A integração não possui um grupo de WhatsApp válido.');
+    const groups = webhookDestinations(integration);
+    if (
+      groups.some(
+        ({ groupJid }) => !isGroupJid(groupJid) || !WEBHOOK_GROUP_JID_PATTERN.test(groupJid),
+      )
+    ) {
+      throw new WebhookGroupInvalidError('A integração possui um destino de WhatsApp inválido.');
     }
 
     const rateKey = `webhook-integration:${integration.id}:${input.ip || 'unknown'}`;
-    if (
-      !this.limiter.hit(
-        rateKey,
-        EXECUTIONS_PER_WEBHOOK_PER_MINUTE,
-        60_000,
-      )
-    ) {
+    if (!this.limiter.hit(rateKey, EXECUTIONS_PER_WEBHOOK_PER_MINUTE, 60_000)) {
       throw new RateLimitedError();
     }
 
@@ -149,217 +171,148 @@ export class WebhookExecutionService {
       idempotencyKey,
     );
 
-    if (input.imageUrl) {
-      return this.executeImage({
-        integration,
-        executionId,
-        message: input.message,
-        imageUrl: input.imageUrl,
-      });
-    }
+    const image = input.imageUrl ? await this.fetchImage(executionId, input.imageUrl) : null;
+    const deliveries: WebhookDelivery[] = [];
+    let firstSent: SentWebhookMessage | undefined;
 
-    let sent: Awaited<ReturnType<EvolutionClient['sendText']>>;
-    try {
-      sent = await this.evolution.sendText(
-        integration.instance.instanceName,
-        integration.groupJid,
-        input.message,
-      );
-    } catch (error) {
-      const sanitized = sanitizeSendError(error);
-      await this.markFailed(executionId, sanitized.code, sanitized.message);
-      if (error instanceof EvolutionUnavailableError) {
-        throw new WebhookProviderUnavailableError(executionId);
+    for (const group of groups) {
+      try {
+        const sent = image
+          ? await this.sendImage(integration, group, executionId, input.message, image)
+          : await this.sendText(integration, group, executionId, input.message);
+        firstSent ??= sent;
+        deliveries.push({ ...group, status: 'SUCCESS', ...sent });
+      } catch (error) {
+        const failure = sanitizeSendError(error);
+        if (groups.length === 1) {
+          await this.markFailed(executionId, failure.code, failure.message);
+          throw sendException(executionId, error);
+        }
+        deliveries.push({
+          ...group,
+          status: 'FAILED',
+          errorCode: failure.code,
+          errorMessage: failure.message.slice(0, MAX_ERROR_MESSAGE_LENGTH),
+        });
       }
-      throw new WebhookProviderError(
-        executionId,
-        error instanceof EvolutionRequestError ? error.httpStatus : undefined,
-      );
     }
 
-    let recorded: { messageId: string; conversationId: string } | null;
+    if (!firstSent || deliveries.some((delivery) => delivery.status === 'FAILED')) {
+      const code = firstSent ? 'WEBHOOK_PARTIAL_FAILURE' : 'WEBHOOK_DELIVERY_FAILED';
+      const message = firstSent
+        ? 'Falha no envio para parte dos grupos de WhatsApp.'
+        : 'Falha no envio para os grupos de WhatsApp.';
+      await this.markFailed(executionId, code, message, deliveries);
+      throw new AppException(code, message, 502, { executionId, deliveries });
+    }
+
+    const updated = await this.markSucceeded(
+      executionId,
+      firstSent,
+      groups.length > 1 ? deliveries : undefined,
+    );
+    return successfulResult(updated);
+  }
+
+  private async fetchImage(executionId: string, url: string) {
+    try {
+      return { ...(await this.images.fetch(url)), url };
+    } catch (error) {
+      const sanitized = sanitizeImageError(error);
+      await this.markFailed(executionId, sanitized.code, sanitized.message);
+      throw error;
+    }
+  }
+
+  private async sendText(
+    sender: WebhookSender,
+    group: WebhookDestination,
+    executionId: string,
+    message: string,
+    image?: { url: string; externalMessageId: string | null },
+  ): Promise<SentWebhookMessage> {
+    const sent = image
+      ? await this.evolution.sendText(
+          sender.instance.instanceName,
+          group.groupJid,
+          message,
+          undefined,
+          { linkPreview: false },
+        )
+      : await this.evolution.sendText(sender.instance.instanceName, group.groupJid, message);
+
+    let recorded: Awaited<ReturnType<ConversationProcessingService['recordOutboundMessage']>>;
     try {
       recorded = await this.conversations.recordOutboundMessage({
-        tenantId: integration.tenantId,
-        whatsappInstanceId: integration.instance.id,
-        externalContactId: integration.groupJid,
+        tenantId: sender.tenantId,
+        whatsappInstanceId: sender.instance.id,
+        externalContactId: group.groupJid,
         contactId: null,
-        text: input.message,
+        text: message,
         externalMessageId: sent.externalMessageId ?? null,
         isGroup: true,
-        groupName: integration.groupName,
+        groupName: group.groupName,
         metadata: {
           source: 'webhook_integration',
-          webhookIntegrationId: integration.id,
-          ...(sent.externalMessageId
-            ? { externalMessageId: sent.externalMessageId }
-            : {}),
+          webhookIntegrationId: sender.id,
+          ...(image
+            ? { imageSourceUrl: image.url, imageExternalMessageId: image.externalMessageId }
+            : sent.externalMessageId
+              ? { externalMessageId: sent.externalMessageId }
+              : {}),
         },
       });
     } catch (error) {
       this.logger.warn(
         `Failed to record webhook integration message ${executionId}: ${
-          error instanceof Error ? error.message : 'unknown'
+          error instanceof Error ? error.name : 'unknown'
         }`,
       );
-      await this.markFailed(executionId, 'WEBHOOK_RECORDING_FAILED', 'Falha ao registrar a mensagem.');
       throw new WebhookRecordingFailedError(executionId);
     }
 
-    const updated = await this.markSucceeded(executionId, {
+    if (image && !recorded) throw new WebhookRecordingFailedError(executionId);
+
+    return {
       externalMessageId: sent.externalMessageId ?? null,
       messageId: recorded?.messageId ?? null,
       conversationId: recorded?.conversationId ?? null,
-    });
-
-    return {
-      ok: true,
-      executionId: updated.id,
-      status: updated.status,
-      externalMessageId: updated.externalMessageId,
-      messageId: updated.messageId,
-      conversationId: updated.conversationId,
     };
   }
 
-  private async executeImage(params: {
-    integration: {
-      id: string;
-      tenantId: string;
-      groupJid: string;
-      groupName: string | null;
-      instance: { id: string; instanceName: string };
-    };
-    executionId: string;
-    message: string;
-    imageUrl: string;
-  }): Promise<WebhookExecutionResult> {
-    let image: Awaited<ReturnType<WebhookImageService['fetch']>>;
-    try {
-      image = await this.images.fetch(params.imageUrl);
-    } catch (error) {
-      const sanitized = sanitizeImageError(error);
-      await this.markFailed(params.executionId, sanitized.code, sanitized.message);
-      throw error;
-    }
+  private async sendImage(
+    sender: WebhookSender,
+    group: WebhookDestination,
+    executionId: string,
+    message: string,
+    image: Awaited<ReturnType<WebhookImageService['fetch']>> & { url: string },
+  ): Promise<SentWebhookMessage> {
+    const shortCaption = message.length > WEBHOOK_MAX_CAPTION_LENGTH;
+    const sent = await this.conversations.sendExternalImage({
+      tenantId: sender.tenantId,
+      whatsappInstanceId: sender.instance.id,
+      externalContactId: group.groupJid,
+      contactId: null,
+      caption: shortCaption ? WEBHOOK_IMAGE_SHORT_CAPTION : message,
+      buffer: image.buffer,
+      fileName: image.fileName,
+      isGroup: true,
+      groupName: group.groupName,
+      metadata: {
+        source: 'webhook_integration',
+        webhookIntegrationId: sender.id,
+        imageSourceUrl: image.url,
+        imageCaptionMode: shortCaption ? 'short' : 'full',
+      },
+    });
 
-    const caption =
-      params.message.length <= WEBHOOK_MAX_CAPTION_LENGTH
-        ? params.message
-        : WEBHOOK_IMAGE_SHORT_CAPTION;
-
-    let sent: Awaited<ReturnType<ConversationProcessingService['sendExternalImage']>>;
-    try {
-      sent = await this.conversations.sendExternalImage({
-        tenantId: params.integration.tenantId,
-        whatsappInstanceId: params.integration.instance.id,
-        externalContactId: params.integration.groupJid,
-        contactId: null,
-        caption,
-        buffer: image.buffer,
-        fileName: image.fileName,
-        isGroup: true,
-        groupName: params.integration.groupName,
-        metadata: {
-          source: 'webhook_integration',
-          webhookIntegrationId: params.integration.id,
-          imageSourceUrl: params.imageUrl,
-          imageCaptionMode: caption === params.message ? 'full' : 'short',
-        },
+    if (shortCaption) {
+      return this.sendText(sender, group, executionId, message, {
+        url: image.url,
+        externalMessageId: sent.externalMessageId,
       });
-    } catch (error) {
-      return this.failExecution(params.executionId, error);
     }
-
-    if (params.message.length > WEBHOOK_MAX_CAPTION_LENGTH) {
-      let textSent: Awaited<ReturnType<EvolutionClient['sendText']>>;
-      try {
-        textSent = await this.evolution.sendText(
-          params.integration.instance.instanceName,
-          params.integration.groupJid,
-          params.message,
-          undefined,
-          { linkPreview: false },
-        );
-      } catch (error) {
-        return this.failExecution(params.executionId, error);
-      }
-
-      let recorded: Awaited<ReturnType<ConversationProcessingService['recordOutboundMessage']>>;
-      try {
-        recorded = await this.conversations.recordOutboundMessage({
-          tenantId: params.integration.tenantId,
-          whatsappInstanceId: params.integration.instance.id,
-          externalContactId: params.integration.groupJid,
-          contactId: null,
-          text: params.message,
-          externalMessageId: textSent.externalMessageId ?? null,
-          isGroup: true,
-          groupName: params.integration.groupName,
-          metadata: {
-            source: 'webhook_integration',
-            webhookIntegrationId: params.integration.id,
-            imageSourceUrl: params.imageUrl,
-            imageExternalMessageId: sent.externalMessageId,
-          },
-        });
-      } catch (error) {
-        return this.failExecution(params.executionId, error);
-      }
-
-      if (!recorded) {
-        await this.markFailed(
-          params.executionId,
-          'WEBHOOK_RECORDING_FAILED',
-          'Falha ao registrar a mensagem.',
-        );
-        throw new WebhookRecordingFailedError(params.executionId);
-      }
-
-      sent = {
-        messageId: recorded.messageId,
-        conversationId: recorded.conversationId,
-        externalMessageId: textSent.externalMessageId ?? null,
-      };
-    }
-
-    const updated = await this.markSucceeded(params.executionId, {
-      externalMessageId: sent.externalMessageId,
-      messageId: sent.messageId,
-      conversationId: sent.conversationId,
-    });
-
-    return {
-      ok: true,
-      executionId: updated.id,
-      status: updated.status,
-      externalMessageId: updated.externalMessageId,
-      messageId: updated.messageId,
-      conversationId: updated.conversationId,
-    };
-  }
-
-  private async failExecution(executionId: string, error: unknown): Promise<never> {
-    if (error instanceof EvolutionUnavailableError) {
-      await this.markFailed(executionId, 'EVOLUTION_UNAVAILABLE', 'Evolution API indisponível.');
-      throw new WebhookProviderUnavailableError(executionId);
-    }
-    if (error instanceof EvolutionRequestError) {
-      const sanitized = sanitizeSendError(error);
-      await this.markFailed(executionId, sanitized.code, sanitized.message);
-      throw new WebhookProviderError(executionId, error.httpStatus);
-    }
-    if (error instanceof AppException) {
-      await this.markFailed(executionId, error.code, error.message);
-      throw error;
-    }
-    this.logger.warn(
-      `Failed to send webhook integration image ${executionId}: ${
-        error instanceof Error ? error.message : 'unknown'
-      }`,
-    );
-    await this.markFailed(executionId, 'WEBHOOK_SEND_FAILED', 'Falha ao enviar a imagem.');
-    throw new WebhookProviderError(executionId);
+    return sent;
   }
 
   async listExecutions(
@@ -439,76 +392,38 @@ export class WebhookExecutionService {
     }
   }
 
-  private async findIdempotentExecution(
-    webhookId: string,
-    idempotencyKey: string,
-  ): Promise<{
-    id: string;
-    status: WebhookExecutionStatus;
-    externalMessageId: string | null;
-    messageId: string | null;
-    conversationId: string | null;
-  } | null> {
+  private async findIdempotentExecution(webhookId: string, idempotencyKey: string) {
     return this.prisma.webhookExecution.findUnique({
       where: { webhookId_idempotencyKey: { webhookId, idempotencyKey } },
-      select: {
-        id: true,
-        status: true,
-        externalMessageId: true,
-        messageId: true,
-        conversationId: true,
-      },
+      select: EXECUTION_RESULT_SELECT,
     });
   }
 
-  private replay(execution: {
-    id: string;
-    status: WebhookExecutionStatus;
-    externalMessageId: string | null;
-    messageId: string | null;
-    conversationId: string | null;
-  }): WebhookExecutionResult {
+  private replay(execution: WebhookExecutionRecord): WebhookExecutionResult {
     if (execution.status === WebhookExecutionStatus.SUCCESS) {
-      return {
-        ok: true,
-        executionId: execution.id,
-        status: execution.status,
-        externalMessageId: execution.externalMessageId,
-        messageId: execution.messageId,
-        conversationId: execution.conversationId,
-      };
+      return successfulResult(execution);
     }
     if (execution.status === WebhookExecutionStatus.PROCESSING) {
       throw new WebhookExecutionInProgressError(execution.id);
     }
-    throw new WebhookExecutionFailedError(execution.id);
+    throw new WebhookExecutionFailedError(execution.id, deliveryResults(execution.deliveries));
   }
 
   private async markSucceeded(
     executionId: string,
-    data: {
-      externalMessageId: string | null;
-      messageId: string | null;
-      conversationId: string | null;
-    },
+    data: SentWebhookMessage,
+    deliveries?: WebhookDelivery[],
   ) {
     return this.prisma.webhookExecution.update({
       where: { id: executionId },
       data: {
+        ...data,
         status: WebhookExecutionStatus.SUCCESS,
-        externalMessageId: data.externalMessageId,
-        messageId: data.messageId,
-        conversationId: data.conversationId,
+        deliveries,
         errorCode: null,
         errorMessage: null,
       },
-      select: {
-        id: true,
-        status: true,
-        externalMessageId: true,
-        messageId: true,
-        conversationId: true,
-      },
+      select: EXECUTION_RESULT_SELECT,
     });
   }
 
@@ -516,6 +431,7 @@ export class WebhookExecutionService {
     executionId: string,
     errorCode: string,
     errorMessage: string,
+    deliveries?: WebhookDelivery[],
   ): Promise<void> {
     try {
       await this.prisma.webhookExecution.update({
@@ -524,6 +440,7 @@ export class WebhookExecutionService {
           status: WebhookExecutionStatus.FAILED,
           errorCode,
           errorMessage: errorMessage.slice(0, MAX_ERROR_MESSAGE_LENGTH),
+          deliveries,
         },
       });
     } catch (error) {
@@ -534,6 +451,45 @@ export class WebhookExecutionService {
       );
     }
   }
+}
+
+const EXECUTION_RESULT_SELECT = {
+  id: true,
+  status: true,
+  externalMessageId: true,
+  messageId: true,
+  conversationId: true,
+  deliveries: true,
+} satisfies Prisma.WebhookExecutionSelect;
+
+type WebhookExecutionRecord = Prisma.WebhookExecutionGetPayload<{
+  select: typeof EXECUTION_RESULT_SELECT;
+}>;
+
+function deliveryResults(value: Prisma.JsonValue): Prisma.JsonArray | undefined {
+  return Array.isArray(value) && value.length > 0 ? value : undefined;
+}
+
+function successfulResult(execution: WebhookExecutionRecord): WebhookExecutionResult {
+  const deliveries = deliveryResults(execution.deliveries);
+  return {
+    ok: true,
+    executionId: execution.id,
+    status: execution.status,
+    externalMessageId: execution.externalMessageId,
+    messageId: execution.messageId,
+    conversationId: execution.conversationId,
+    ...(deliveries ? { deliveries } : {}),
+  };
+}
+
+function sendException(executionId: string, error: unknown): AppException {
+  if (error instanceof EvolutionUnavailableError)
+    return new WebhookProviderUnavailableError(executionId);
+  if (error instanceof EvolutionRequestError)
+    return new WebhookProviderError(executionId, error.httpStatus);
+  if (error instanceof AppException) return error;
+  return new WebhookProviderError(executionId);
 }
 
 function normalizeIdempotencyKey(value: string | null | undefined): string | null {
@@ -584,6 +540,7 @@ function toExecutionView(execution: {
   errorCode: string | null;
   errorMessage: string | null;
   createdAt: Date;
+  deliveries: Prisma.JsonValue;
 }): WebhookExecutionView {
   return {
     id: execution.id,
@@ -593,6 +550,7 @@ function toExecutionView(execution: {
     conversationId: execution.conversationId,
     errorCode: execution.errorCode,
     errorMessage: execution.errorMessage,
+    deliveries: deliveryResults(execution.deliveries),
     createdAt: execution.createdAt,
   };
 }

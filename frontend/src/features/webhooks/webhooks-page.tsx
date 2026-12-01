@@ -206,7 +206,7 @@ export function WebhooksPage() {
               description={
                 debouncedSearch
                   ? 'Ajuste a busca para encontrar integrações.'
-                  : 'Cadastre um webhook para permitir que sistemas externos enviem mensagens a um grupo.'
+                  : 'Cadastre um webhook para permitir que sistemas externos enviem mensagens a grupos do WhatsApp.'
               }
               action={
                 canManage ? (
@@ -225,7 +225,7 @@ export function WebhooksPage() {
                 <TableRow>
                   <TableHead>Nome</TableHead>
                   <TableHead>Instância</TableHead>
-                  <TableHead>Grupo</TableHead>
+                  <TableHead>Grupos</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead className="text-right">Ações</TableHead>
                 </TableRow>
@@ -241,10 +241,16 @@ export function WebhooksPage() {
                     </TableCell>
                     <TableCell className="text-xs">{webhook.instanceName}</TableCell>
                     <TableCell>
-                      <div className="text-sm">{webhook.groupName ?? 'Grupo'}</div>
-                      <div className="font-mono text-[11px] text-muted-foreground">
-                        {webhook.groupJid}
-                      </div>
+                      <ul className="space-y-1">
+                        {webhook.groups.map((group) => (
+                          <li key={group.groupJid}>
+                            <div className="text-sm">{group.groupName ?? 'Grupo'}</div>
+                            <div className="font-mono text-[11px] text-muted-foreground">
+                              {group.groupJid}
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center gap-2">

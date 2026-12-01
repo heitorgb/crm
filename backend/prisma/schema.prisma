@@ -1421,13 +1421,28 @@ model WebhookIntegration {
   createdAt          DateTime  @default(now()) @map("created_at")
   updatedAt          DateTime  @updatedAt @map("updated_at")
 
-  tenant     Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  instance   WhatsAppInstance   @relation(fields: [whatsappInstanceId], references: [id], onDelete: Cascade)
-  executions WebhookExecution[]
+  tenant           Tenant                    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  instance         WhatsAppInstance          @relation(fields: [whatsappInstanceId], references: [id], onDelete: Cascade)
+  executions       WebhookExecution[]
+  additionalGroups WebhookIntegrationGroup[]
 
+  @@unique([id, tenantId])
   @@index([tenantId, deletedAt])
   @@index([tenantId, active])
   @@map("webhook_integrations")
+}
+
+model WebhookIntegrationGroup {
+  tenantId  String  @map("tenant_id") @db.Uuid
+  webhookId String  @map("webhook_id") @db.Uuid
+  groupJid  String  @map("group_jid")
+  groupName String? @map("group_name")
+  position  Int
+
+  webhook WebhookIntegration @relation(fields: [webhookId, tenantId], references: [id, tenantId], onDelete: Cascade)
+
+  @@id([webhookId, groupJid])
+  @@map("webhook_integration_groups")
 }
 
 model WebhookExecution {
@@ -1441,6 +1456,7 @@ model WebhookExecution {
   conversationId    String?                @map("conversation_id") @db.Uuid
   errorCode         String?                @map("error_code")
   errorMessage      String?                @map("error_message")
+  deliveries        Json                   @default("[]")
   createdAt         DateTime               @default(now()) @map("created_at")
 
   tenant  Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)

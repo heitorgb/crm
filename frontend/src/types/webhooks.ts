@@ -8,6 +8,7 @@ export interface WebhookIntegration {
   instanceStatus: 'CONNECTED' | 'CONNECTING' | 'DISCONNECTED' | 'ERROR';
   groupJid: string;
   groupName: string | null;
+  groups: WebhookDestination[];
   active: boolean;
   secretHint: string;
   createdAt: string;
@@ -21,10 +22,19 @@ export interface WebhookIntegrationWithSecret extends WebhookIntegration {
 export interface WebhookIntegrationInput {
   name: string;
   whatsappInstanceId: string;
-  groupJid: string;
-  groupName?: string;
+  groupJids: string[];
   active?: boolean;
 }
+
+export interface WebhookDestination {
+  groupJid: string;
+  groupName: string | null;
+}
+
+export type WebhookDelivery = WebhookDestination & (
+  | { status: 'SUCCESS'; externalMessageId: string | null }
+  | { status: 'FAILED'; errorCode: string; errorMessage: string }
+);
 
 export interface WebhookGroup {
   jid: string;
@@ -40,5 +50,6 @@ export interface WebhookExecution {
   conversationId: string | null;
   errorCode: string | null;
   errorMessage: string | null;
+  deliveries?: WebhookDelivery[];
   createdAt: string;
 }

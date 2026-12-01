@@ -269,7 +269,7 @@ export function StoreOrdersPage() {
         {selected.status === 'ENTREGUE' && selected.deliveryConfirmationSource === 'AUTOMATIC' && <p className="text-muted-foreground">Entrega presumida automaticamente, sem confirmação do destinatário.</p>}
         {selected.contact?.address && <p className="flex gap-2"><MapPin className="size-4"/>{selected.contact.address}</p>}
         {!selected.contact && <div className="flex items-end gap-2 rounded-md border bg-muted/30 p-3">
-          <div className="flex-1 space-y-1"><p className="text-xs text-muted-foreground">Nenhum contato vinculado — vincule para habilitar mensagens automáticas.</p><ContactPicker id="link-contact" value={linkContactId} onValueChange={setLinkContactId} disabled={linkContact.isPending}/></div>
+          <div className="flex-1 space-y-1"><p className="text-xs text-muted-foreground">Nenhum contato vinculado — vincule para habilitar mensagens automáticas.</p><ContactPicker id="link-contact" value={linkContactId} onValueChange={setLinkContactId} showAvatars disabled={linkContact.isPending}/></div>
           <Button size="sm" disabled={!linkContactId || linkContact.isPending} onClick={() => linkContact.mutate(linkContactId)}>Vincular</Button>
         </div>}
         {selected.contactNotification && <p role={selected.contactNotification.status === 'FAILED' ? 'alert' : 'status'} className={selected.contactNotification.status === 'FAILED' ? 'text-warning' : 'text-muted-foreground'}>{selected.contactNotification.message}</p>}

@@ -10,7 +10,7 @@ import type {
   ListWebhookIntegrationsQueryDto,
   UpdateWebhookIntegrationDto,
 } from './dto/webhook.dto.js';
-import { WEBHOOK_GROUP_JID_PATTERN } from './dto/webhook.dto.js';
+import { WEBHOOK_GROUP_JID_PATTERN, WEBHOOK_MAX_GROUPS } from './dto/webhook.dto.js';
 import {
   WebhookGroupInvalidError,
   WebhookGroupNotFoundError,
@@ -27,6 +27,7 @@ export interface WebhookIntegrationView {
   instanceStatus: WhatsAppInstanceStatus;
   groupJid: string;
   groupName: string | null;
+  groups: WebhookDestination[];
   active: boolean;
   secretHint: string;
   createdAt: Date;
@@ -43,6 +44,16 @@ export interface WebhookGroupView {
   size: number | null;
 }
 
+export type WebhookDestination = {
+  groupJid: string;
+  groupName: string | null;
+};
+
+export const WEBHOOK_GROUPS_INCLUDE = {
+  orderBy: { position: 'asc' },
+  select: { groupJid: true, groupName: true },
+} satisfies Prisma.WebhookIntegration$additionalGroupsArgs;
+
 const INSTANCE_SELECT = {
   id: true,
   name: true,
@@ -53,6 +64,7 @@ const INSTANCE_SELECT = {
 
 const INTEGRATION_INCLUDE = {
   instance: { select: INSTANCE_SELECT },
+  additionalGroups: WEBHOOK_GROUPS_INCLUDE,
 } satisfies Prisma.WebhookIntegrationInclude;
 
 type PrismaIntegration = Prisma.WebhookIntegrationGetPayload<{
@@ -67,9 +79,7 @@ export class WebhookIntegrationsService {
     private readonly evolution: EvolutionClient,
   ) {}
 
-  async list(
-    query: ListWebhookIntegrationsQueryDto,
-  ): Promise<PageResult<WebhookIntegrationView>> {
+  async list(query: ListWebhookIntegrationsQueryDto): Promise<PageResult<WebhookIntegrationView>> {
     const { tenantId } = this.tenantContext.requireContext();
     const where: Prisma.WebhookIntegrationWhereInput = { tenantId, deletedAt: null };
 
@@ -79,6 +89,17 @@ export class WebhookIntegrationsService {
         { name: { contains: query.search, mode: 'insensitive' } },
         { groupName: { contains: query.search, mode: 'insensitive' } },
         { groupJid: { contains: query.search, mode: 'insensitive' } },
+        {
+          additionalGroups: {
+            some: {
+              tenantId,
+              OR: [
+                { groupName: { contains: query.search, mode: 'insensitive' } },
+                { groupJid: { contains: query.search, mode: 'insensitive' } },
+              ],
+            },
+          },
+        },
         { instance: { name: { contains: query.search, mode: 'insensitive' } } },
       ];
     }
@@ -103,8 +124,10 @@ export class WebhookIntegrationsService {
 
   async create(dto: CreateWebhookIntegrationDto): Promise<WebhookIntegrationWithSecret> {
     const { tenantId } = this.tenantContext.requireContext();
+    const groupJids = requestedGroupJids(dto);
+    validateGroupJids(groupJids);
     const instance = await this.requireSendableInstance(tenantId, dto.whatsappInstanceId);
-    const group = await this.resolveGroup(instance.instanceName, dto.groupJid);
+    const [group, ...additionalGroups] = await this.resolveGroups(instance.instanceName, groupJids);
     const generated = generateWebhookSecret();
 
     const integration = await this.prisma.webhookIntegration.create({
@@ -113,7 +136,8 @@ export class WebhookIntegrationsService {
         name: dto.name.trim(),
         whatsappInstanceId: instance.id,
         groupJid: group.groupJid,
-        groupName: dto.groupName?.trim() || group.subject,
+        groupName: dto.groupName?.trim() || group.groupName,
+        additionalGroups: { create: positionedGroups(additionalGroups) },
         secretHash: generated.hash,
         secretHint: generated.hint,
         active: dto.active ?? true,
@@ -129,30 +153,56 @@ export class WebhookIntegrationsService {
     const current = await this.requireIntegration(id);
 
     const nextInstanceId = dto.whatsappInstanceId ?? current.whatsappInstanceId;
-    const nextGroupJid = dto.groupJid ?? current.groupJid;
+    const currentGroups = webhookDestinations(current);
+    const groupJids = requestedGroupJids(dto, currentGroups);
+    validateGroupJids(groupJids);
+    const instanceChanged = nextInstanceId !== current.whatsappInstanceId;
     const destinationChanged =
-      nextInstanceId !== current.whatsappInstanceId || nextGroupJid !== current.groupJid;
+      instanceChanged ||
+      groupJids.length !== currentGroups.length ||
+      groupJids.some((groupJid, index) => groupJid !== currentGroups[index]?.groupJid);
 
-    let groupName =
-      dto.groupName !== undefined ? dto.groupName.trim() || null : current.groupName;
+    let destinations = currentGroups;
     if (destinationChanged) {
-      const instance = await this.requireSendableInstance(tenantId, nextInstanceId);
-      const group = await this.resolveGroup(instance.instanceName, nextGroupJid);
-      groupName = dto.groupName?.trim() || group.subject || current.groupName;
+      const groupsByJid = new Map(
+        (instanceChanged ? [] : currentGroups).map((group) => [group.groupJid, group]),
+      );
+      const newGroupJids = groupJids.filter((jid) => !groupsByJid.has(jid));
+      if (newGroupJids.length > 0) {
+        const instance = await this.requireSendableInstance(tenantId, nextInstanceId);
+        for (const group of await this.resolveGroups(instance.instanceName, newGroupJids)) {
+          groupsByJid.set(group.groupJid, group);
+        }
+      }
+      destinations = groupJids.map((jid) => {
+        const group = groupsByJid.get(jid);
+        if (!group) throw new WebhookGroupNotFoundError();
+        return group;
+      });
     }
+    const [group, ...additionalGroups] = destinations;
+    const groupName =
+      typeof dto.groupName === 'string'
+        ? dto.groupName.trim() || (destinationChanged ? group.groupName : null)
+        : group.groupName;
 
     const integration = await this.prisma.webhookIntegration.update({
-      where: { id: current.id },
+      where: { id: current.id, tenantId, deletedAt: null },
       data: {
         ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
         ...(dto.active !== undefined ? { active: dto.active } : {}),
         ...(destinationChanged
           ? {
               whatsappInstanceId: nextInstanceId,
-              groupJid: nextGroupJid,
+              groupJid: group.groupJid,
+              groupName,
+              additionalGroups: {
+                deleteMany: { tenantId },
+                create: positionedGroups(additionalGroups),
+              },
             }
           : {}),
-        ...(groupName !== current.groupName ? { groupName } : {}),
+        ...(!destinationChanged && groupName !== current.groupName ? { groupName } : {}),
       },
       include: INTEGRATION_INCLUDE,
     });
@@ -231,19 +281,52 @@ export class WebhookIntegrationsService {
     return instance;
   }
 
-  private async resolveGroup(instanceName: string, groupJid: string) {
-    const normalized = groupJid.trim();
-    if (!isGroupJid(normalized) || !WEBHOOK_GROUP_JID_PATTERN.test(normalized)) {
-      throw new WebhookGroupInvalidError();
-    }
-
-    const group = await this.evolution.findGroupInfos(instanceName, normalized);
-    if (!group) {
-      throw new WebhookGroupNotFoundError();
-    }
-
-    return group;
+  private async resolveGroups(
+    instanceName: string,
+    groupJids: string[],
+  ): Promise<WebhookDestination[]> {
+    return Promise.all(
+      groupJids.map(async (groupJid) => {
+        const group = await this.evolution.findGroupInfos(instanceName, groupJid);
+        if (!group || group.groupJid !== groupJid) throw new WebhookGroupNotFoundError();
+        return { groupJid, groupName: group.subject };
+      }),
+    );
   }
+}
+
+function requestedGroupJids(
+  dto: Pick<CreateWebhookIntegrationDto, 'groupJid' | 'groupJids'>,
+  currentGroups: WebhookDestination[] = [],
+): string[] {
+  if (dto.groupJids !== undefined) {
+    if (dto.groupJid != null) throw new WebhookGroupInvalidError('Informe groupJids ou groupJid.');
+    return dto.groupJids;
+  }
+  const currentJids = currentGroups.map((group) => group.groupJid);
+  return dto.groupJid == null ? currentJids : [dto.groupJid.trim(), ...currentJids.slice(1)];
+}
+
+function validateGroupJids(groupJids: string[]): void {
+  if (
+    groupJids.length === 0 ||
+    groupJids.length > WEBHOOK_MAX_GROUPS ||
+    new Set(groupJids).size !== groupJids.length ||
+    groupJids.some((jid) => !isGroupJid(jid) || !WEBHOOK_GROUP_JID_PATTERN.test(jid))
+  ) {
+    throw new WebhookGroupInvalidError();
+  }
+}
+
+function positionedGroups(groups: WebhookDestination[]) {
+  return groups.map((group, position) => ({ ...group, position }));
+}
+
+export function webhookDestinations(
+  integration: WebhookDestination & { additionalGroups: WebhookDestination[] },
+): WebhookDestination[] {
+  const { groupJid, groupName, additionalGroups } = integration;
+  return [{ groupJid, groupName }, ...additionalGroups];
 }
 
 function toView(integration: PrismaIntegration): WebhookIntegrationView {
@@ -255,6 +338,7 @@ function toView(integration: PrismaIntegration): WebhookIntegrationView {
     instanceStatus: integration.instance.status,
     groupJid: integration.groupJid,
     groupName: integration.groupName,
+    groups: webhookDestinations(integration),
     active: integration.active,
     secretHint: integration.secretHint,
     createdAt: integration.createdAt,

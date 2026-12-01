@@ -119,6 +119,10 @@ Atualizações posteriores dos dados vindos da loja ainda precisam de contrato p
 
 ## Vínculo de contato e aviso do status atual
 
+No detalhe do pedido, a lista para vincular um contato mostra a foto de perfil ao lado do
+nome e do telefone. Quando a foto está indisponível, a lista mostra as iniciais do contato.
+O campo de busca fica visível enquanto os resultados rolam dentro da lista.
+
 `PATCH /api/store-orders/:id/contact` vincula um contato acessível ao usuário, sempre
 no mesmo tenant e respeitando as lojas às quais ele tem acesso. O vínculo não muda
 o status do pedido nem cria uma movimentação de status.

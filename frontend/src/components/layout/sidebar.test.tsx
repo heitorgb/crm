@@ -198,7 +198,7 @@ describe('Sidebar', () => {
     useUiStore.setState({ expandedNavGroups: { entregas: true } });
     renderSidebar({ collapsed: false, initialEntries: ['/entregas'] });
 
-    const overview = screen.getByRole('link', { name: 'Acompanhamento' });
+    const overview = screen.getByRole('link', { name: 'Entrega' });
     const newOrder = screen.getByRole('link', { name: 'Novo pedido' });
 
     expect(overview.classList.contains('bg-sidebar-accent')).toBe(true);

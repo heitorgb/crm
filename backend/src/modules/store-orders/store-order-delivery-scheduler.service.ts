@@ -173,7 +173,7 @@ export function buildSeparationReminderPush(reminders: SeparationReminder[]): Pu
     title: single ? 'Pedido aguardando separação' : `${reminders.length} pedidos aguardando separação`,
     body: single
       ? `${first.customer} · ${first.store} — aguardando há ${first.waitingMinutes} min`
-      : 'Abra o Acompanhamento para ver os pedidos atrasados.',
+      : 'Abra Entregas para ver os pedidos atrasados.',
     tag: 'store-order-separation-reminder',
     data: { path: '/entregas' },
   };

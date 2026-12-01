@@ -381,6 +381,14 @@ describe('Store order approval (integration)', () => {
     const history = await prisma.storeOrderStatusChange.findMany({ where: { tenantId: ownerA.tenantId, orderId, origin: 'AUTO_DELIVERY' } });
     expect(history).toHaveLength(1);
     expect(history[0]).toMatchObject({ previousStatus: 'EM_ROTA', status: 'ENTREGUE', actorMembershipId: null });
+
+    const pending = await approve(store.id, store.secret, '124');
+    const list = await app.inject({ method: 'GET', url: `/api/store-orders?storeId=${store.id}&search=12`, headers: authHeaders(ownerA) });
+    expect(list.statusCode).toBe(200);
+    expect(list.json().data.map((order: { id: string }) => order.id)).toEqual([pending.json().id]);
+    expect(list.json().counts).toEqual({ PENDENTE_SEPARACAO: 1 });
+    const detail = await app.inject({ method: 'GET', url: `/api/store-orders/${orderId}`, headers: authHeaders(ownerA) });
+    expect(detail.json()).toMatchObject({ status: 'ENTREGUE' });
   });
 
   it('keeps manual and interrupted deliveries out of automatic confirmation', async () => {
@@ -460,7 +468,7 @@ describe('Store order approval (integration)', () => {
     const evolution = app.get(EvolutionClient);
     const configured = vi.spyOn(evolution, 'configured', 'get').mockReturnValue(true);
     const directory = vi.spyOn(evolution, 'findContacts').mockResolvedValue([
-      { jid: '5511912345678:1@s.whatsapp.net', name: null, avatarUrl: null },
+      { jid: '5511912345678:1@s.whatsapp.net', name: null, avatarUrl: 'https://example.com/ana.jpg' },
       { jid: '5511912345678@s.whatsapp.net', name: 'Ana', avatarUrl: null },
       { jid: '5521912345678@c.us', name: 'Bruno', avatarUrl: null },
       { jid: '5531912345678@g.us', name: 'Grupo', avatarUrl: null },
@@ -495,9 +503,12 @@ describe('Store order approval (integration)', () => {
       expect((await agenda(ownerB, store.id)).statusCode).toBe(404);
       expect((await agenda(ownerB, otherStore.id)).statusCode).toBe(409);
       expect((await agenda(ownerA, store.id)).json()).toEqual([
-        { phone: recipients[0], name: 'Ana' }, { phone: recipients[1], name: 'Bruno' },
+        { phone: recipients[0], name: 'Ana', avatarUrl: 'https://example.com/ana.jpg' },
+        { phone: recipients[1], name: 'Bruno', avatarUrl: null },
       ]);
-      expect(directory.mock.calls).toEqual([[instance.instanceName], [instance.instanceName]]);
+      expect(directory).toHaveBeenCalledTimes(2);
+      expect(directory).toHaveBeenNthCalledWith(1, instance.instanceName, { verifyInstance: true });
+      expect(directory).toHaveBeenNthCalledWith(2, instance.instanceName, { verifyInstance: true });
       expect((await patch(ownerA, store.id, { separationReminderWhatsAppRecipients: ['5531912345678'] })).json())
         .toMatchObject({ code: 'REMINDER_CONTACT_NOT_FOUND' });
       const managed = await app.inject({ method: 'GET', url: '/api/store-orders/stores/manage', headers: authHeaders(ownerA) });

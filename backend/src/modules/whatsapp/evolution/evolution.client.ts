@@ -36,6 +36,7 @@ export interface EvolutionConnectionState {
 }
 
 export interface EvolutionInstanceSummary {
+  id?: string;
   name: string;
   state: string | null;
   ownerJid: string | null;
@@ -248,8 +249,9 @@ export class EvolutionClient {
    * returns flat records (`name`, `connectionStatus`, `ownerJid`); v1 wrapped
    * them in `instance` (`instanceName`, `status`, `owner`).
    */
-  async fetchInstances(): Promise<EvolutionInstanceSummary[]> {
-    const raw = await this.request('GET', '/instance/fetchInstances');
+  async fetchInstances(instanceName?: string): Promise<EvolutionInstanceSummary[]> {
+    const query = instanceName ? `?${new URLSearchParams({ instanceName })}` : '';
+    const raw = await this.request('GET', `/instance/fetchInstances${query}`);
     const list = Array.isArray(raw)
       ? raw
       : isRecord(raw) && Array.isArray(raw.data)
@@ -259,11 +261,13 @@ export class EvolutionClient {
     return list.filter(isRecord).flatMap((entry) => {
       const record = isRecord(entry.instance) ? { ...entry, ...entry.instance } : entry;
       const name = readString(record.name) ?? readString(record.instanceName);
+      const id = readString(record.instanceId) ?? readString(record.id);
       if (!name) {
         return [];
       }
       return [
         {
+          ...(id ? { id } : {}),
           name,
           state: readString(record.connectionStatus) ?? readString(record.status),
           ownerJid: readString(record.ownerJid) ?? readString(record.owner),
@@ -474,7 +478,21 @@ export class EvolutionClient {
   }
 
   /** Address book of the connected number, used to import contacts into the CRM. */
-  async findContacts(instanceName: string): Promise<EvolutionContact[]> {
+  async findContacts(
+    instanceName: string,
+    options?: { verifyInstance: boolean },
+  ): Promise<EvolutionContact[]> {
+    let instanceId: string | undefined;
+    if (options?.verifyInstance) {
+      const instances = await this.fetchInstances(instanceName);
+      const instance = instances.find((item) => item.name === instanceName);
+      const state = instance?.state?.toLowerCase();
+      if (!instance?.id || (state !== 'open' && state !== 'connected')) {
+        throw new EvolutionRequestError('Could not verify the connected instance');
+      }
+      instanceId = instance.id;
+    }
+
     const raw = await this.request(
       'POST',
       `/chat/findContacts/${encodeURIComponent(instanceName)}`,
@@ -488,6 +506,9 @@ export class EvolutionClient {
         : [];
 
     return list.filter(isRecord).flatMap((entry) => {
+      if (instanceId && (entry.instanceId !== instanceId || entry.type === 'group_member' || entry.isSaved === false)) {
+        return [];
+      }
       const jid = readString(entry.remoteJid) ?? readString(entry.id);
       if (!jid) {
         return [];

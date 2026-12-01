@@ -177,17 +177,21 @@ export class StoreOrdersService {
     if (!instance) {
       throw new AppException('WHATSAPP_INSTANCE_NOT_CONNECTED', 'Conecte o WhatsApp da loja para acessar a agenda.', 409);
     }
-    const addressBook = await this.evolution.findContacts(instance.instanceName).catch(() => {
+    const addressBook = await this.evolution.findContacts(instance.instanceName, { verifyInstance: true }).catch(() => {
       throw new AppException('STORE_WHATSAPP_CONTACTS_UNAVAILABLE', 'Não foi possível carregar a agenda do WhatsApp da loja.', 502);
     });
-    const contacts = new Map<string, string>();
+    const contacts = new Map<string, { phone: string; name: string; avatarUrl: string | null }>();
     for (const contact of addressBook) {
       const phone = phoneFromJid(contact.jid);
       if (!phone || !REMINDER_PHONE_PATTERN.test(phone)) continue;
-      const name = contact.name?.trim();
-      if (!contacts.has(phone) || (name && contacts.get(phone) === phone)) contacts.set(phone, name || phone);
+      const previous = contacts.get(phone);
+      contacts.set(phone, {
+        phone,
+        name: previous && previous.name !== phone ? previous.name : contact.name?.trim() || phone,
+        avatarUrl: previous?.avatarUrl ?? contact.avatarUrl,
+      });
     }
-    return [...contacts].map(([phone, name]) => ({ phone, name }))
+    return [...contacts.values()]
       .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR') || a.phone.localeCompare(b.phone));
   }
 
@@ -287,6 +291,7 @@ export class StoreOrdersService {
     const scope = await this.storeAccess.current();
     const where: Prisma.StoreOrderWhereInput = {
       tenantId,
+      status: { not: 'ENTREGUE' },
       AND: [this.storeAccess.storeOrderFilter(scope)],
       ...(storeId ? { storeId } : {}),
       ...(term ? { OR: [

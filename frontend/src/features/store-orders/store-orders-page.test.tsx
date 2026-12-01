@@ -31,7 +31,7 @@ vi.mock('@/lib/api-client', () => ({
   apiRequest: (path: string, options?: unknown) => {
     if (path === '/store-orders/stores') return Promise.resolve([{ id: 'store-1', name: 'Loja', logoUpdatedAt: null }]);
     if (path === '/store-orders/cards') return mocks.getCards();
-    if (path.startsWith('/store-orders?')) return mocks.listOrders();
+    if (path.startsWith('/store-orders?')) return mocks.listOrders(path);
     if (path === '/store-orders/manual') return mocks.createOrder(options);
     if (path === '/store-orders/order-1') return mocks.getOrder();
     if (path === '/store-orders/order-1/contact') return mocks.linkContact(options);
@@ -59,7 +59,38 @@ async function fillManualOrder() {
   fireEvent.change(screen.getByLabelText('Texto do pedido'), { target: { value: 'Texto enviado ao contato' } });
 }
 
+it('filters orders using a store button with only its logo visible', async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<MemoryRouter><QueryClientProvider client={queryClient}><StoreOrdersPage /></QueryClientProvider></MemoryRouter>);
+
+  const store = await screen.findByRole('button', { name: 'Filtrar por Loja' });
+  expect(store.textContent).toBe('Logo');
+  expect(store.getAttribute('aria-pressed')).toBe('false');
+
+  fireEvent.click(store);
+  expect(store.getAttribute('aria-pressed')).toBe('true');
+  await waitFor(() => expect(mocks.listOrders).toHaveBeenCalledWith('/store-orders?storeId=store-1'));
+
+  const allStores = screen.getByRole('button', { name: 'Todas as lojas' });
+  expect(allStores.getAttribute('aria-pressed')).toBe('false');
+  fireEvent.click(allStores);
+  expect(allStores.getAttribute('aria-pressed')).toBe('true');
+});
+
 describe('Novo pedido manual', () => {
+  it('shows the Entrega heading and opens the form from the floating action', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<MemoryRouter><QueryClientProvider client={queryClient}><StoreOrdersPage /></QueryClientProvider></MemoryRouter>);
+
+    expect(screen.getByRole('heading', { name: 'Entrega', level: 1 })).toBeTruthy();
+    const trigger = screen.getByRole('button', { name: 'Criar pedido manual' });
+    fireEvent.click(trigger);
+    expect(screen.getByRole('dialog', { name: 'Novo pedido manual' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar' }));
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
   it('opens from the menu while already on deliveries and removes the URL parameter when closed', () => {
     function CurrentSearch() {
       return <output>{useLocation().search}</output>;
@@ -182,13 +213,12 @@ it('shows quantities, prices and the order total when opening an order', async (
     quantity: '2.0000', unitPrice: '25.5000', lineTotal: '51.0000' }], totalAmount: '51.0000' });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<MemoryRouter><QueryClientProvider client={queryClient}><StoreOrdersPage /></QueryClientProvider></MemoryRouter>);
-  expect((await screen.findByRole('button', { name: 'Pendente separação: 1 pedido' })).className).toContain('bg-amber-700');
+  expect((await screen.findByRole('button', { name: 'Pendente: 1 pedido' })).className).toContain('bg-amber-700');
   expect(screen.getByRole('button', { name: 'Separando: 0 pedidos' }).className).toContain('bg-orange-700');
-  const deliveredCard = screen.getByRole('button', { name: 'Entregues: 0 pedidos' });
-  expect(deliveredCard.className).toContain('bg-slate-700');
-  fireEvent.click(deliveredCard);
+  const separatingCard = screen.getByRole('button', { name: 'Separando: 0 pedidos' });
+  fireEvent.click(separatingCard);
   expect(screen.getByText('Nenhum pedido encontrado.')).toBeTruthy();
-  fireEvent.click(deliveredCard);
+  fireEvent.click(separatingCard);
   fireEvent.click(await screen.findByRole('button', { name: /Ana/ }));
   expect(screen.getByRole('button', { name: 'Separando' }).className).toContain('bg-orange-700');
   expect(screen.getByRole('button', { name: 'Observação' }).className).toContain('bg-rose-900');
@@ -217,16 +247,21 @@ it('flags orders that are still waiting for separation after the reminder', asyn
   expect(within(screen.getByRole('button', { name: /Bia/ })).queryByText('Atrasado')).toBeNull();
 });
 
-it('hides selected cards without hiding their orders from the list', async () => {
-  mocks.getCards.mockResolvedValue({ statuses: ['PENDENTE_SEPARACAO'] });
-  mocks.listOrders.mockResolvedValue({ data: [{
+it('hides delivered orders and preserves active orders whose cards are disabled', async () => {
+  mocks.getCards.mockResolvedValue({ statuses: ['PENDENTE_SEPARACAO', 'ENTREGUE'] });
+  const order = {
     id: 'order-1', externalOrderId: '123', customerName: 'Ana', orderText: null,
-    status: 'ENTREGUE', approvedAt: '2026-11-05T12:00:00.000Z', enteredRouteAt: null,
+    status: 'SEPARANDO', approvedAt: '2026-11-05T12:00:00.000Z', enteredRouteAt: null,
     deliveryDueAt: null, deliveryConfirmationMode: null, deliveryConfirmationSource: null,
     store: { id: 'store-1', name: 'Loja', logoUpdatedAt: null }, contact: null,
-  }], counts: { ENTREGUE: 1 } });
+  };
+  mocks.listOrders.mockResolvedValue({ data: [
+    order, { ...order, id: 'order-2', customerName: 'Bia', status: 'ENTREGUE' },
+  ], counts: { SEPARANDO: 1, ENTREGUE: 1 } });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<MemoryRouter><QueryClientProvider client={queryClient}><StoreOrdersPage /></QueryClientProvider></MemoryRouter>);
   expect(await screen.findByRole('button', { name: /Ana/ })).toBeTruthy();
-  await waitFor(() => expect(screen.queryByRole('button', { name: 'Entregues: 1 pedido' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Separando: 1 pedido' })).toBeNull());
+  expect(screen.queryByRole('button', { name: /Entregues/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: /Bia/ })).toBeNull();
 });

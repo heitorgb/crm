@@ -77,7 +77,7 @@ export const navigation: NavEntry[] = [
     title: 'Entregas',
     icon: PackageCheck,
     items: [
-      { title: 'Acompanhamento', to: '/entregas', icon: PackageCheck, moduleKey: MODULE_KEYS.DELIVERIES },
+      { title: 'Entrega', to: '/entregas', icon: PackageCheck, moduleKey: MODULE_KEYS.DELIVERIES },
       { title: 'Novo pedido', to: '/entregas?novo=1', icon: Plus, moduleKey: MODULE_KEYS.DELIVERIES },
     ],
   },

@@ -143,7 +143,7 @@ export class StoreOrderWhatsAppReminderService {
         return `• ${orderLabel} · ${formatWaitingTime(waitingMinutes)}`;
       }),
       ...(remaining > 0 ? [`Mais ${remaining} na lista de Entregas.`] : []),
-      link ? `Acompanhe em ${link}` : 'Confira em Entregas → Acompanhamento.',
+      link ? `Acompanhe em ${link}` : 'Confira em Entregas.',
     ].join('\n');
   }
 }

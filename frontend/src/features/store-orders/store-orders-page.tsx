@@ -5,7 +5,7 @@ import { ArrowRight, Clock3, MapPin, Plus, Search } from 'lucide-react';
 import { ContactPicker } from '@/features/contacts/contact-picker';
 import { apiRequest } from '@/lib/api-client';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -78,7 +78,7 @@ function OrderItems({ items, totalAmount }: { items: OrderItem[]; totalAmount: s
 }
 
 const labels: Record<Status, string> = {
-  PENDENTE_SEPARACAO: 'Pendente separação', SEPARANDO: 'Separando', SEPARADO: 'Separado',
+  PENDENTE_SEPARACAO: 'Pendente', SEPARANDO: 'Separando', SEPARADO: 'Separado',
   EM_ROTA: 'Em rota', OBSERVACAO: 'Observação', ENTREGUE: 'Entregue',
 };
 const statusBackground: Record<Status, string> = {
@@ -91,12 +91,11 @@ const next: Record<Status, Status[]> = {
   OBSERVACAO: ['PENDENTE_SEPARACAO', 'SEPARANDO', 'SEPARADO', 'EM_ROTA'], ENTREGUE: [],
 };
 const groups = [
-  { key: 'pending', label: 'Pendente separação', statuses: ['PENDENTE_SEPARACAO'], color: statusBackground.PENDENTE_SEPARACAO },
+  { key: 'pending', label: labels.PENDENTE_SEPARACAO, statuses: ['PENDENTE_SEPARACAO'], color: statusBackground.PENDENTE_SEPARACAO },
   { key: 'separating', label: 'Separando', statuses: ['SEPARANDO'], color: statusBackground.SEPARANDO },
   { key: 'separated', label: 'Separados', statuses: ['SEPARADO'], color: statusBackground.SEPARADO },
   { key: 'route', label: 'Em rota', statuses: ['EM_ROTA'], color: statusBackground.EM_ROTA },
   { key: 'observation', label: 'Observação', statuses: ['OBSERVACAO'], color: statusBackground.OBSERVACAO },
-  { key: 'delivered', label: 'Entregues', statuses: ['ENTREGUE'], color: statusBackground.ENTREGUE },
 ] as const;
 
 export function StoreOrdersPage() {
@@ -215,16 +214,29 @@ export function StoreOrdersPage() {
   const visibleGroups = cards.data ? groups.filter((item) => cards.data.statuses.includes(item.statuses[0])) : groups;
   const activeGroup = group !== 'all' && !visibleGroups.some((item) => item.key === group) ? 'all' : group;
   const visible = (orders.data?.data ?? []).filter((order) =>
-    activeGroup === 'all' || groups.find((item) => item.key === activeGroup)?.statuses.some((status) => status === order.status));
+    order.status !== 'ENTREGUE' && (activeGroup === 'all' ||
+      groups.find((item) => item.key === activeGroup)?.statuses.some((status) => status === order.status)));
 
-  return <div className="mx-auto max-w-5xl space-y-5 sm:p-6">
-    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-      <div><p className="text-sm text-muted-foreground">Operação das lojas</p><h1 className="text-2xl font-semibold sm:text-3xl">Acompanhamento</h1></div>
-      <Button onClick={() => { setError(''); setManualOpen(true); }} aria-label="Criar pedido manual" className="w-full shrink-0 sm:w-auto"><Plus className="size-4"/> Novo pedido</Button>
-    </div>
+  return <div className="mx-auto max-w-5xl space-y-5 pb-20 sm:px-6 sm:pt-6">
+    <header>
+      <p className="text-sm text-muted-foreground">Operação das lojas</p>
+      <h1 className="text-2xl font-semibold sm:text-3xl">Entrega</h1>
+    </header>
     <div className="flex gap-2 overflow-x-auto pb-1">
-      <Button variant={storeId === 'all' ? 'default' : 'outline'} onClick={() => setStoreId('all')} className="shrink-0">Todas as lojas</Button>
-      {(stores.data ?? []).map((store) => <Button key={store.id} variant={storeId === store.id ? 'default' : 'outline'} onClick={() => setStoreId(store.id)} className="shrink-0"><StoreLogo key={store.logoUpdatedAt ?? 'empty'} store={store} className="mr-2 size-7 text-[10px]"/>{store.name}</Button>)}
+      <Button aria-pressed={storeId === 'all'} variant={storeId === 'all' ? 'default' : 'outline'} onClick={() => setStoreId('all')} className="h-11 shrink-0 sm:h-9">Todas as lojas</Button>
+      {(stores.data ?? []).map((store) => (
+        <Button
+          key={store.id}
+          size="icon"
+          variant={storeId === store.id ? 'default' : 'outline'}
+          aria-label={`Filtrar por ${store.name}`}
+          aria-pressed={storeId === store.id}
+          onClick={() => setStoreId(store.id)}
+          className="size-11 shrink-0 sm:size-9"
+        >
+          <StoreLogo key={store.logoUpdatedAt ?? 'empty'} store={store} className="size-7 text-[10px]" />
+        </Button>
+      ))}
     </div>
     <label className="relative block"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"/><Input className="pl-10" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar pedido ou cliente"/></label>
     <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-3 sm:grid-cols-[repeat(auto-fit,minmax(9rem,1fr))]">
@@ -246,7 +258,20 @@ export function StoreOrdersPage() {
       </button>)}</div>}
     {orders.data?.data.length === 200 && <p className="text-center text-xs text-muted-foreground">Exibindo os 200 pedidos mais recentes.</p>}
 
-    <Dialog open={manualOpen} onOpenChange={setManualOpen}><DialogContent className="max-h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] overflow-y-auto overscroll-contain p-4 sm:max-h-[85vh] sm:p-5"><DialogHeader><DialogTitle>Novo pedido manual</DialogTitle></DialogHeader>
+    <Dialog open={manualOpen} onOpenChange={setManualOpen}>
+      <DialogTrigger asChild>
+        <Button
+          type="button"
+          size="icon"
+          variant="ghost"
+          onClick={() => setError('')}
+          aria-label="Criar pedido manual"
+          className="fixed bottom-[calc(4.5rem+max(0.5rem,env(safe-area-inset-bottom,0px)))] right-[calc(1rem+env(safe-area-inset-right,0px))] z-20 size-16 rounded-full bg-[hsl(var(--brand-primary-strong))] text-white shadow-lg hover:bg-[hsl(var(--brand-primary-strong))] hover:text-white hover:brightness-110 md:bottom-6 md:right-6 [&_svg]:size-10"
+        >
+          <Plus strokeWidth={4.5} aria-hidden="true" />
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="max-h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] overflow-y-auto overscroll-contain p-4 sm:max-h-[85vh] sm:p-5"><DialogHeader><DialogTitle>Novo pedido manual</DialogTitle></DialogHeader>
       <form className="space-y-4" onSubmit={(event) => {
         event.preventDefault();
         setError('');

@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   formatClientUpdate,
-  formatSummaryUpdate,
+  formatCommitTitlesUpdate,
   normalizeMultiline,
   normalizeSingleLine,
   truncateUtf16,
@@ -431,11 +431,11 @@ export async function handlePush(event) {
     return;
   }
 
-  const uniqueTitles = [...new Set(classified.changeTitles)];
-  const summary = uniqueTitles.map((title) => `• ${title}`).join('\n');
-  const message = formatSummaryUpdate(summary);
+  const message = formatCommitTitlesUpdate(classified.changeTitles);
   if (!message) {
-    console.log('Push sem conteúdo relevante para o cliente; nada a notificar.');
+    console.log(
+      'Push com apenas commits internos/técnicos; nada relevante a notificar ao cliente.',
+    );
     return;
   }
 

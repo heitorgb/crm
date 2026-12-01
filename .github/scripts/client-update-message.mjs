@@ -4,6 +4,8 @@ const INTRO = 'Uma nova versão do CRM foi publicada com melhorias e correções
 const FOOTER = 'Qualquer dúvida, é só falar com a gente.';
 const TRUNCATION_SUFFIX = '… (mensagem truncada)';
 const BULLET = '•';
+const MAX_SUMMARY_LENGTH = 600;
+const SUMMARY_SIMILARITY_MIN_LENGTH = 15;
 
 const SECTION_DEFINITIONS = [
   {
@@ -55,6 +57,47 @@ const PLACEHOLDER_PATTERNS = [
   /^nenhum(a)?$/,
   /^-+$/,
 ];
+
+const CONVENTIONAL_COMMIT_PREFIX =
+  /^(feat|fix|perf|ci|chore|build|test|tests|docs|style|refactor|revert)(?:\([^)]*\))?!?:\s*(.+)$/i;
+
+const INTERNAL_COMMIT_TYPES = new Set([
+  'ci',
+  'chore',
+  'build',
+  'test',
+  'tests',
+  'docs',
+  'style',
+  'refactor',
+  'revert',
+]);
+
+const TECHNICAL_TITLE_PATTERNS = [
+  /^merge\b/i,
+  /^squash\b/i,
+  /^revert\b/i,
+  /^wip\b/i,
+  /\bci\/cd\b/i,
+  /\bpipeline\b/i,
+  /\bworkflow\b/i,
+  /\bgithub actions\b/i,
+  /\bpackage-lock\b/i,
+  /\blockfile\b/i,
+  /\bdepend[êe]ncias?\b/i,
+  /\bdependenc(y|ies)\b/i,
+  /\bbump\b/i,
+  /\blint\b/i,
+  /\btypecheck\b/i,
+  /\bprisma\b/i,
+  /\bmigra[çc][ãa]o\b/i,
+  /\bdocker\b/i,
+  /\brefator/i,
+  /\bschema\b/i,
+  /\bseed\b/i,
+];
+
+const FIXES_SECTION_TITLE = SECTION_DEFINITIONS.find(({ key }) => key === 'fixes').title;
 
 export const CLIENT_UPDATE_LIMITS = Object.freeze({ MAX_MESSAGE_LENGTH });
 export const CLIENT_UPDATE_COPY = Object.freeze({ HEADLINE, INTRO, FOOTER });
@@ -375,7 +418,78 @@ function fitContent(sections, budget) {
   return { content, truncated };
 }
 
-function buildDetailedMessage(sections) {
+function comparableText(value) {
+  return deaccent(String(value ?? ''))
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function splitSentences(value) {
+  return normalizeMultiline(value)
+    .split(/(?<=[.!?])\s+/)
+    .map((sentence) => normalizeSingleLine(sentence))
+    .filter(Boolean);
+}
+
+function duplicatesAny(value, candidates) {
+  const normalized = comparableText(value);
+  if (!normalized) {
+    return true;
+  }
+
+  for (const candidate of candidates) {
+    const other = comparableText(candidate);
+    if (!other) {
+      continue;
+    }
+    if (normalized === other) {
+      return true;
+    }
+    const shorter = normalized.length <= other.length ? normalized : other;
+    const longer = normalized.length <= other.length ? other : normalized;
+    if (shorter.length >= SUMMARY_SIMILARITY_MIN_LENGTH && longer.includes(shorter)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function prepareSummary(summary, sections) {
+  const sentences = splitSentences(summary);
+  if (sentences.length === 0) {
+    return '';
+  }
+
+  const candidates = [
+    HEADLINE,
+    INTRO,
+    FOOTER,
+    ...sections.flatMap((section) => section.items),
+  ];
+  const seen = new Set();
+  const kept = [];
+
+  for (const sentence of sentences) {
+    const key = comparableText(sentence);
+    if (!key || seen.has(key) || duplicatesAny(sentence, candidates)) {
+      continue;
+    }
+    seen.add(key);
+    kept.push(sentence);
+  }
+
+  let result = kept.join(' ');
+  if (result.length > MAX_SUMMARY_LENGTH) {
+    result = `${truncateUtf16(result, MAX_SUMMARY_LENGTH - 1).trimEnd()}…`;
+  }
+  return result;
+}
+
+function buildDetailedMessage(sections, summary = '') {
+  const preparedSummary = prepareSummary(summary, sections);
   const content = sections
     .filter((section) => section.items.length > 0)
     .map(
@@ -384,13 +498,15 @@ function buildDetailedMessage(sections) {
     )
     .join('\n\n');
 
-  if (!content) {
+  if (!content && !preparedSummary) {
     return null;
   }
 
-  const head = `${HEADLINE}\n\n${INTRO}`;
+  const head = preparedSummary
+    ? `${HEADLINE}\n\n${INTRO}\n\n${preparedSummary}`
+    : `${HEADLINE}\n\n${INTRO}`;
   const tail = `\n\n${FOOTER}`;
-  const full = `${head}\n\n${content}${tail}`;
+  const full = content ? `${head}\n\n${content}${tail}` : `${head}${tail}`;
   if (full.length <= MAX_MESSAGE_LENGTH) {
     return full;
   }
@@ -398,16 +514,84 @@ function buildDetailedMessage(sections) {
   const suffix = `\n\n${TRUNCATION_SUFFIX}`;
   const budget = MAX_MESSAGE_LENGTH - head.length - 2 - suffix.length - tail.length;
   if (budget <= 0) {
+    if (preparedSummary) {
+      return buildDetailedMessage(sections, '');
+    }
     return truncateUtf16(`${head}${tail}`, MAX_MESSAGE_LENGTH);
   }
 
   const fitted = fitContent(sections, budget);
   if (!fitted.content) {
+    if (preparedSummary) {
+      return truncateUtf16(`${head}${tail}`, MAX_MESSAGE_LENGTH);
+    }
     return null;
   }
 
   const suffixBlock = fitted.truncated ? suffix : '';
   return `${head}\n\n${fitted.content}${suffixBlock}${tail}`;
+}
+
+function capitalizeFirst(value) {
+  const normalized = normalizeSingleLine(value);
+  if (!normalized) {
+    return '';
+  }
+  return `${normalized.charAt(0).toLocaleUpperCase('pt-BR')}${normalized.slice(1)}`;
+}
+
+export function prepareCommitItem(title) {
+  let text = normalizeSingleLine(title);
+  if (!text) {
+    return null;
+  }
+
+  const prefixed = text.match(CONVENTIONAL_COMMIT_PREFIX);
+  if (prefixed) {
+    const type = prefixed[1].toLowerCase();
+    if (INTERNAL_COMMIT_TYPES.has(type)) {
+      return null;
+    }
+    text = normalizeSingleLine(prefixed[2]);
+  }
+
+  if (!text) {
+    return null;
+  }
+
+  text = text.replace(/\s*\(#\d+\)\s*$/, '').trim();
+  if (!text || text.length < 4) {
+    return null;
+  }
+  if (TECHNICAL_TITLE_PATTERNS.some((pattern) => pattern.test(text))) {
+    return null;
+  }
+
+  return capitalizeFirst(text);
+}
+
+export function formatCommitTitlesUpdate(titles) {
+  const items = [];
+  const seen = new Set();
+
+  for (const title of Array.isArray(titles) ? titles : []) {
+    const item = prepareCommitItem(title);
+    if (!item) {
+      continue;
+    }
+    const fingerprint = itemFingerprint(item);
+    if (!fingerprint || seen.has(fingerprint)) {
+      continue;
+    }
+    seen.add(fingerprint);
+    items.push(item);
+  }
+
+  if (items.length === 0) {
+    return null;
+  }
+
+  return buildDetailedMessage([{ key: 'fixes', title: FIXES_SECTION_TITLE, items }], '');
 }
 
 function renderLegacyMessage(fields) {
@@ -447,19 +631,11 @@ function buildLegacyMessage(fields) {
     : truncateUtf16(candidate, MAX_MESSAGE_LENGTH);
 }
 
-export function formatSummaryUpdate(summary) {
-  const normalized = normalizeMultiline(summary);
-  if (!normalized) {
-    return null;
-  }
-  return buildLegacyMessage({ title: null, summary: normalized });
-}
-
 export function formatClientUpdate({ title, body } = {}) {
   const parsed = parsePullRequestBody(body);
 
   if (parsed.hasTemplate) {
-    const message = buildDetailedMessage(parsed.sections);
+    const message = buildDetailedMessage(parsed.sections, parsed.summary);
     return {
       message,
       mode: message ? 'template' : 'template-empty',

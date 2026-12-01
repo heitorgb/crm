@@ -4,7 +4,8 @@ import {
   CLIENT_UPDATE_COPY,
   CLIENT_UPDATE_LIMITS,
   formatClientUpdate,
-  formatSummaryUpdate,
+  formatCommitTitlesUpdate,
+  prepareCommitItem,
   truncateUtf16,
 } from './client-update-message.mjs';
 import { classifyPushCommits, handlePullRequest, handlePush, idempotencyKeyFor } from './notify-client-update.mjs';
@@ -102,6 +103,7 @@ test('1. PR com todas as categorias preenchidas gera mensagem completa e ordenad
   const expected = [
     HEADLINE,
     INTRO,
+    'Ajustes de permissões, atendimento e pedidos.',
     '🔐 *Permissões de usuários*\n• Configuração individual dos módulos que cada usuário pode acessar.\n• Maior controle administrativo sobre os acessos da equipe.',
     '💬 *Atendimento e WhatsApp*\n• Filtros de conversas por loja, WhatsApp e situação.\n• Melhorias na utilização do atendimento pelo celular.',
     '📦 *Gestão de pedidos*\n• Lembretes automáticos para pedidos pendentes.',
@@ -206,7 +208,7 @@ test('6. Descrição sem conteúdo relevante não gera mensagem', () => {
     false,
   );
   assert.equal(formatClientUpdate({ title: 'vazio', body: templateBody() }).hasContent, false);
-  assert.equal(formatSummaryUpdate('   '), null);
+  assert.equal(formatCommitTitlesUpdate([]), null);
 });
 
 test('7. Acentos, caracteres especiais e emojis são preservados', () => {
@@ -442,4 +444,210 @@ test('14. Push de PR integrado não envia notificação duplicada', async () => 
   }
 
   assert.equal(called, false);
+});
+
+test('15. Resumo da atualização é incluído sem duplicar categorias', () => {
+  const uniqueSummary = 'Esta versão facilita a rotina da equipe.';
+  const body = templateBody({
+    orders: '- Lembretes automáticos para pedidos pendentes.',
+  }).replace(
+    'Descreva brevemente o objetivo desta atualização.',
+    `${uniqueSummary} Lembretes automáticos para pedidos pendentes. Uma nova versão do CRM foi publicada com melhorias e correções.`,
+  );
+
+  const result = formatClientUpdate({ title: 'feat: pedidos', body });
+
+  assert.equal(result.hasContent, true);
+  const introIndex = result.message.indexOf(INTRO);
+  const summaryIndex = result.message.indexOf(uniqueSummary);
+  const categoryIndex = result.message.indexOf('📦 *Gestão de pedidos*');
+
+  assert.ok(introIndex >= 0);
+  assert.ok(summaryIndex > introIndex);
+  assert.ok(categoryIndex > summaryIndex);
+  assert.equal(
+    (result.message.match(/Lembretes automáticos para pedidos pendentes/g) ?? []).length,
+    1,
+  );
+  assert.equal(
+    (result.message.match(/Uma nova versão do CRM foi publicada com melhorias e correções/g) ?? [])
+      .length,
+    1,
+  );
+  assert.doesNotMatch(result.message, /Descreva brevemente/);
+});
+
+test('16. Resumo preenchido sem categorias gera mensagem apenas com o resumo', () => {
+  const body = templateBody().replace(
+    'Descreva brevemente o objetivo desta atualização.',
+    'Agora o CRM está mais rápido e organizado.',
+  );
+
+  const result = formatClientUpdate({ title: 'feat: desempenho', body });
+
+  assert.equal(result.hasContent, true);
+  assert.equal(result.sections.length, 0);
+  assert.equal(
+    result.message,
+    [HEADLINE, INTRO, 'Agora o CRM está mais rápido e organizado.', FOOTER].join('\n\n'),
+  );
+});
+
+test('17. Merge direto usa o novo formato e descarta conteúdo técnico', () => {
+  const message = formatCommitTitlesUpdate([
+    "Merge branch 'feature/pedidos' into main",
+    'feat: adicionado lembrete de pedidos pendentes',
+    'fix: corrige exibição das fotos dos contatos',
+    'ci: atualiza pipeline',
+    'chore: atualiza dependências',
+    'refactor: reorganiza serviços',
+    'Atualiza package-lock.json',
+    'feat: adicionado lembrete de pedidos pendentes (#42)',
+  ]);
+
+  assert.ok(message);
+  assert.ok(message.startsWith(`${HEADLINE}\n\n${INTRO}\n\n`));
+  assert.match(
+    message,
+    /🛠️ \*Correções e melhorias\*\n• Adicionado lembrete de pedidos pendentes\n• Corrige exibição das fotos dos contatos/,
+  );
+  assert.doesNotMatch(
+    message,
+    /feat:|fix:|ci:|chore:|refactor:|pipeline|dependências|package-lock/i,
+  );
+  assert.doesNotMatch(message, /📌/);
+  assert.equal(
+    (message.match(/Adicionado lembrete de pedidos pendentes/g) ?? []).length,
+    1,
+  );
+  assert.ok(message.endsWith(FOOTER));
+});
+
+test('18. Commits internos não geram itens para o cliente', () => {
+  assert.equal(prepareCommitItem('ci: atualiza pipeline'), null);
+  assert.equal(prepareCommitItem('chore: atualiza dependências'), null);
+  assert.equal(prepareCommitItem('refactor: reorganiza serviços'), null);
+  assert.equal(prepareCommitItem('Atualiza package-lock.json'), null);
+  assert.equal(prepareCommitItem("Merge branch 'feature/x' into main"), null);
+  assert.equal(prepareCommitItem('feat: adiciona filtro (#10)'), 'Adiciona filtro');
+  assert.equal(
+    prepareCommitItem('adicionado foto dos contatos'),
+    'Adicionado foto dos contatos',
+  );
+  assert.equal(formatCommitTitlesUpdate(['ci: pipeline', 'chore: deps']), null);
+});
+
+test('19. Push de merge direto envia uma única notificação no novo formato', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalUrl = process.env.CRM_WEBHOOK_URL_GUSTAVO;
+  const originalToken = process.env.CRM_WEBHOOK_TOKEN_GUSTAVO;
+  const originalExitCode = process.exitCode;
+  const calls = [];
+
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    return new Response('{}', { status: 200 });
+  };
+  process.env.CRM_WEBHOOK_URL_GUSTAVO = 'https://crm.example.test/webhooks/github';
+  process.env.CRM_WEBHOOK_TOKEN_GUSTAVO = 'segredo-de-teste';
+  process.exitCode = undefined;
+
+  try {
+    await handlePush({
+      repository: { full_name: 'heitorgb/crm' },
+      ref: 'refs/heads/main',
+      after: 'd'.repeat(40),
+      commits: [
+        {
+          id: 'd'.repeat(40),
+          distinct: true,
+          message: "Merge branch 'feature/pedidos' into main",
+        },
+        {
+          id: 'e'.repeat(40),
+          distinct: true,
+          message: 'feat: adicionado lembrete de pedidos pendentes',
+        },
+        {
+          id: 'f'.repeat(40),
+          distinct: true,
+          message: 'ci: atualiza pipeline',
+        },
+      ],
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalUrl === undefined) {
+      delete process.env.CRM_WEBHOOK_URL_GUSTAVO;
+    } else {
+      process.env.CRM_WEBHOOK_URL_GUSTAVO = originalUrl;
+    }
+    if (originalToken === undefined) {
+      delete process.env.CRM_WEBHOOK_TOKEN_GUSTAVO;
+    } else {
+      process.env.CRM_WEBHOOK_TOKEN_GUSTAVO = originalToken;
+    }
+    process.exitCode = originalExitCode;
+  }
+
+  assert.equal(calls.length, 1);
+  const payload = JSON.parse(calls[0].init.body);
+  assert.match(payload.message, /🛠️ \*Correções e melhorias\*\n• Adicionado lembrete/);
+  assert.doesNotMatch(payload.message, /ci:|pipeline/);
+  assert.equal(
+    calls[0].init.headers['Idempotency-Key'],
+    idempotencyKeyFor('heitorgb/crm', 'd'.repeat(40)),
+  );
+});
+
+test('20. Idempotência real entre PR e push (merge commit, squash e rebase)', () => {
+  const repository = 'heitorgb/crm';
+  const strategies = [
+    {
+      name: 'merge commit',
+      pullRequestSha: '1'.repeat(40),
+      pushAfter: '1'.repeat(40),
+      commits: [
+        {
+          id: '1'.repeat(40),
+          distinct: true,
+          message: 'Merge pull request #10 from heitorgb/feat/pedidos',
+        },
+      ],
+    },
+    {
+      name: 'squash',
+      pullRequestSha: '2'.repeat(40),
+      pushAfter: '2'.repeat(40),
+      commits: [
+        {
+          id: '2'.repeat(40),
+          distinct: true,
+          message: 'feat: pedidos (#10)',
+        },
+      ],
+    },
+    {
+      name: 'rebase',
+      pullRequestSha: '3'.repeat(40),
+      pushAfter: '3'.repeat(40),
+      commits: [
+        { id: '3'.repeat(40), distinct: true, message: 'feat: pedidos' },
+        { id: '4'.repeat(40), distinct: true, message: 'fix: fotos dos contatos' },
+      ],
+    },
+  ];
+
+  for (const strategy of strategies) {
+    const pullRequestKey = idempotencyKeyFor(repository, strategy.pullRequestSha);
+    const pushKey = idempotencyKeyFor(repository, strategy.pushAfter);
+    assert.equal(pullRequestKey, pushKey, `${strategy.name}: chave idêntica`);
+
+    const classified = classifyPushCommits(strategy.commits);
+    assert.equal(
+      classified.mergeSources.length,
+      0,
+      `${strategy.name}: push não deve notificar`,
+    );
+  }
 });

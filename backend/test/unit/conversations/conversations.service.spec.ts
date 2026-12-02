@@ -20,7 +20,7 @@ const context: TenantContext = {
 
 interface PrismaMock {
   contact: { findFirst: ReturnType<typeof vi.fn> };
-  message: { findFirst: ReturnType<typeof vi.fn> };
+  message: { findFirst: ReturnType<typeof vi.fn>; findMany: ReturnType<typeof vi.fn> };
   messageHiddenForUser: { upsert: ReturnType<typeof vi.fn> };
   user: { findUnique: ReturnType<typeof vi.fn> };
   whatsAppInstance: { findFirst: ReturnType<typeof vi.fn> };
@@ -32,6 +32,7 @@ interface PrismaMock {
     count: ReturnType<typeof vi.fn>;
     create: ReturnType<typeof vi.fn>;
     update: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
   };
 }
 
@@ -44,6 +45,7 @@ interface RealtimeMock {
 
 interface ProcessingMock {
   deliverText: ReturnType<typeof vi.fn>;
+  queueReadReceipts: ReturnType<typeof vi.fn>;
 }
 
 interface LinkPreviewsMock {
@@ -62,7 +64,7 @@ function createService(): {
 } {
   const prisma: PrismaMock = {
     contact: { findFirst: vi.fn() },
-    message: { findFirst: vi.fn() },
+    message: { findFirst: vi.fn(), findMany: vi.fn() },
     messageHiddenForUser: { upsert: vi.fn() },
     user: { findUnique: vi.fn() },
     whatsAppInstance: { findFirst: vi.fn() },
@@ -74,6 +76,7 @@ function createService(): {
       count: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(),
     },
   };
 
@@ -88,7 +91,10 @@ function createService(): {
     requireContext: vi.fn(() => context),
   } as unknown as TenantContextService;
 
-  const processing: ProcessingMock = { deliverText: vi.fn().mockResolvedValue(undefined) };
+  const processing: ProcessingMock = {
+    deliverText: vi.fn().mockResolvedValue(undefined),
+    queueReadReceipts: vi.fn().mockResolvedValue(undefined),
+  };
   const linkPreviews: LinkPreviewsMock = { resolveMany: vi.fn().mockResolvedValue([]) };
   const directory = {
     resolveGroupInfo: vi
@@ -247,23 +253,26 @@ describe('ConversationsService.markAsRead', () => {
   const view = { id: 'conv-1', unreadCount: 0 } as unknown as ConversationView;
 
   it('advances the read marker to the latest inbound message and publishes the update', async () => {
-    const { service, prisma, realtime } = createService();
+    const { service, prisma, realtime, processing } = createService();
     const latest = new Date('2026-01-01T10:00:00.000Z');
     prisma.conversation.findFirst.mockResolvedValue({
       id: 'conv-1',
       lastReadAt: new Date('2026-01-01T09:00:00.000Z'),
     });
-    prisma.message.findFirst.mockResolvedValue({ occurredAt: latest });
-    prisma.conversation.update.mockResolvedValue({});
+    prisma.message.findMany.mockResolvedValue([
+      { id: 'message-1', occurredAt: latest, externalMessageId: 'whatsapp-1' },
+    ]);
+    prisma.conversation.updateMany.mockResolvedValue({ count: 1 });
     vi.spyOn(service, 'findOne').mockResolvedValue(view);
 
     const result = await service.markAsRead('conv-1');
 
     expect(prisma.conversation.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 'conv-1', tenantId: 'tenant-1' } }),
+      expect.objectContaining({ where: { id: 'conv-1', tenantId: 'tenant-1', deletedAt: null } }),
     );
-    expect(prisma.conversation.update).toHaveBeenCalledWith({
-      where: { id: 'conv-1' },
+    expect(processing.queueReadReceipts).toHaveBeenCalledWith('tenant-1', 'conv-1', ['message-1']);
+    expect(prisma.conversation.updateMany).toHaveBeenCalledWith({
+      where: { id: 'conv-1', tenantId: 'tenant-1', deletedAt: null, OR: [{ lastReadAt: null }, { lastReadAt: { lt: latest } }] },
       data: { lastReadAt: latest },
     });
     expect(realtime.emitToConversationAudience).toHaveBeenCalledWith(
@@ -277,25 +286,41 @@ describe('ConversationsService.markAsRead', () => {
   });
 
   it('is idempotent and does not update or emit when already read', async () => {
-    const { service, prisma, realtime } = createService();
+    const { service, prisma, realtime, processing } = createService();
     const readAt = new Date('2026-01-01T10:00:00.000Z');
     prisma.conversation.findFirst.mockResolvedValue({ id: 'conv-1', lastReadAt: readAt });
-    prisma.message.findFirst.mockResolvedValue({ occurredAt: readAt });
+    prisma.message.findMany.mockResolvedValue([]);
     vi.spyOn(service, 'findOne').mockResolvedValue(view);
 
     await service.markAsRead('conv-1');
 
-    expect(prisma.conversation.update).not.toHaveBeenCalled();
+    expect(prisma.conversation.updateMany).not.toHaveBeenCalled();
+    expect(processing.queueReadReceipts).not.toHaveBeenCalled();
     expect(realtime.emitToTenant).not.toHaveBeenCalled();
     expect(realtime.emitToConversationAudience).not.toHaveBeenCalled();
   });
 
+  it('leaves the read marker unchanged when the receipt cannot be queued', async () => {
+    const { service, prisma, realtime, processing } = createService();
+    prisma.conversation.findFirst.mockResolvedValue({ id: 'conv-1', lastReadAt: null });
+    prisma.message.findMany.mockResolvedValue([
+      { id: 'message-1', occurredAt: new Date(), externalMessageId: 'whatsapp-1' },
+    ]);
+    processing.queueReadReceipts.mockRejectedValue(new Error('queue unavailable'));
+
+    await expect(service.markAsRead('conv-1')).rejects.toThrow('queue unavailable');
+
+    expect(prisma.conversation.updateMany).not.toHaveBeenCalled();
+    expect(realtime.emitToConversationAudience).not.toHaveBeenCalled();
+  });
+
   it('rejects a conversation from another tenant', async () => {
-    const { service, prisma } = createService();
+    const { service, prisma, processing } = createService();
     prisma.conversation.findFirst.mockResolvedValue(null);
 
     await expect(service.markAsRead('conv-1')).rejects.toBeInstanceOf(ConversationNotFoundError);
-    expect(prisma.conversation.update).not.toHaveBeenCalled();
+    expect(prisma.conversation.updateMany).not.toHaveBeenCalled();
+    expect(processing.queueReadReceipts).not.toHaveBeenCalled();
   });
 });
 

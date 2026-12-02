@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom';
 import {
   Archive,
   ArchiveRestore,
+  Bell,
+  BellOff,
   Check,
   ChevronDown,
   MessageSquare,
@@ -74,6 +76,9 @@ interface ConversationListProps {
   onArchivedChange: (value: boolean) => void;
   onToggleArchive: (conversation: Conversation) => void;
   archivePendingId: string | null;
+  mutedConversationIds?: ReadonlySet<string>;
+  onToggleMute?: (conversation: Conversation) => void;
+  mutePending?: boolean;
   onDelete: (conversation: Conversation) => void;
   deletePendingId: string | null;
   onEditTags: (conversation: Conversation) => void;
@@ -105,6 +110,9 @@ export function ConversationList({
   onArchivedChange,
   onToggleArchive,
   archivePendingId,
+  mutedConversationIds,
+  onToggleMute,
+  mutePending,
   onDelete,
   deletePendingId,
   onEditTags,
@@ -306,6 +314,7 @@ export function ConversationList({
             const unread = item.unreadCount;
             const pinPending = pinPendingId === item.id;
             const archivePending = archivePendingId === item.id;
+            const muted = mutedConversationIds?.has(item.id) === true;
             const deletePending = deletePendingId === item.id;
             return (
               <div
@@ -356,6 +365,7 @@ export function ConversationList({
                               aria-label="Conversa fixada"
                             />
                           ) : null}
+                          {muted && <BellOff className="size-3.5 shrink-0 text-muted-foreground" aria-label="Conversa silenciada" />}
                           {item.lastMessageAt ? formatListTime(item.lastMessageAt) : ''}
                         </span>
                         {unread > 0 ? (
@@ -422,6 +432,12 @@ export function ConversationList({
                         <Tags />
                         Etiquetas
                       </DropdownMenuItem>
+                      {onToggleMute && (
+                        <DropdownMenuItem onSelect={() => onToggleMute(item)} disabled={mutePending}>
+                          {muted ? <Bell /> : <BellOff />}
+                          {muted ? 'Reativar notificações' : 'Silenciar notificações'}
+                        </DropdownMenuItem>
+                      )}
                       <DropdownMenuSeparator />
                       <DropdownMenuItem
                         onSelect={() => onDelete(item)}

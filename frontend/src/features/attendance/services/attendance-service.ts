@@ -5,6 +5,8 @@ import type {
   Conversation,
   ConversationMessage,
   ConversationMessageSearchResult,
+  ConversationMute,
+  ConversationMuteDuration,
   ConversationStatus,
   ConversationStore,
   LinkPreview,
@@ -55,6 +57,13 @@ export const attendanceService = {
   listStores: () => apiRequest<ConversationStore[]>('/conversations/stores'),
 
   getConversation: (id: string) => apiRequest<Conversation>(`/conversations/${id}`),
+
+  listMutes: () => apiRequest<ConversationMute[]>('/conversations/mutes'),
+
+  mute: (id: string, duration: ConversationMuteDuration) =>
+    apiRequest<ConversationMute>(`/conversations/${id}/mute`, { method: 'PUT', body: { duration } }),
+
+  unmute: (id: string) => apiRequest<void>(`/conversations/${id}/mute`, { method: 'DELETE' }),
 
   updateTags: (id: string, tagIds: string[]) =>
     apiRequest<Conversation>(`/conversations/${id}`, { method: 'PATCH', body: { tagIds } }),

@@ -4,6 +4,7 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { PrismaService } from '../../src/infrastructure/prisma/prisma.service.js';
 import { RealtimeService } from '../../src/infrastructure/realtime/realtime.service.js';
 import { StoreOrderDeliverySchedulerService } from '../../src/modules/store-orders/store-order-delivery-scheduler.service.js';
+import { StoreOrderWhatsAppReminderService } from '../../src/modules/store-orders/store-order-whatsapp-reminder.service.js';
 import { ConversationProcessingService } from '../../src/modules/conversations/conversation-processing.service.js';
 import { EvolutionClient } from '../../src/modules/whatsapp/evolution/evolution.client.js';
 import { authHeaders, cleanupTenants, createTestApp, seedMember, seedTenant, type SeededTenant, type TestApp } from './crm.helpers.js';
@@ -386,9 +387,60 @@ describe('Store order approval (integration)', () => {
     const list = await app.inject({ method: 'GET', url: `/api/store-orders?storeId=${store.id}&search=12`, headers: authHeaders(ownerA) });
     expect(list.statusCode).toBe(200);
     expect(list.json().data.map((order: { id: string }) => order.id)).toEqual([pending.json().id]);
-    expect(list.json().counts).toEqual({ PENDENTE_SEPARACAO: 1 });
+    expect(list.json().counts).toEqual({ PENDENTE_SEPARACAO: 1, ENTREGUE: 1 });
     const detail = await app.inject({ method: 'GET', url: `/api/store-orders/${orderId}`, headers: authHeaders(ownerA) });
     expect(detail.json()).toMatchObject({ status: 'ENTREGUE' });
+  });
+
+  it('paginates delivered orders and counts only orders the user can access', async () => {
+    const store = await createStore(ownerA);
+    const otherStore = await createStore(ownerA);
+    const foreignStore = await createStore(ownerB);
+    const approvedAt = new Date('2026-11-05T12:00:00Z');
+    const deliveredAt = new Date('2026-11-06T12:00:00Z');
+    const delivery = { approvedAt, status: 'ENTREGUE' as const, deliveredAt };
+    await prisma.storeOrder.createMany({
+      data: [
+        ...Array.from({ length: 201 }, (_, index) => ({
+          ...delivery,
+          tenantId: ownerA.tenantId,
+          storeId: store.id,
+          externalOrderId: `histórico-${index}`,
+          deliveredAt: new Date(deliveredAt.getTime() + index * 1_000),
+        })),
+        { ...delivery, tenantId: ownerA.tenantId, storeId: otherStore.id, externalOrderId: 'outra loja' },
+        { ...delivery, tenantId: ownerB.tenantId, storeId: foreignStore.id, externalOrderId: 'outro tenant' },
+        { tenantId: ownerA.tenantId, storeId: store.id, approvedAt, externalOrderId: 'pendente' },
+      ],
+    });
+    const member = await seedMember(app, prisma, ownerA.tenantId, { name: 'Delivery history member' });
+    try {
+      await prisma.tenantUserStore.create({
+        data: { tenantId: ownerA.tenantId, tenantUserId: member.membershipId, storeId: store.id },
+      });
+      const list = (query: string) => app.inject({
+        method: 'GET', url: `/api/store-orders?${query}`, headers: authHeaders(member),
+      });
+      const first = await list('status=ENTREGUE');
+      expect(first.statusCode).toBe(200);
+      expect(first.json()).toMatchObject({
+        counts: { ENTREGUE: 201, PENDENTE_SEPARACAO: 1 },
+        meta: { total: 201, totalPages: 2 },
+      });
+      expect(first.json().data).toHaveLength(200);
+      expect(first.json().data[0]).toMatchObject({ externalOrderId: 'histórico-200' });
+
+      const second = await list('status=ENTREGUE&page=2');
+      expect(second.json().data).toEqual([expect.objectContaining({ externalOrderId: 'histórico-0' })]);
+      const search = await list(`status=ENTREGUE&storeId=${store.id}&search=200`);
+      expect(search.json().data).toEqual([expect.objectContaining({ externalOrderId: 'histórico-200' })]);
+      expect(search.json().counts).toEqual({ ENTREGUE: 1 });
+      expect((await list('status=INVALID')).statusCode).toBe(400);
+      expect((await list('page=0')).statusCode).toBe(400);
+    } finally {
+      await prisma.tenantUser.delete({ where: { id: member.membershipId } });
+      await prisma.user.delete({ where: { id: member.userId } });
+    }
   });
 
   it('keeps manual and interrupted deliveries out of automatic confirmation', async () => {
@@ -547,13 +599,23 @@ describe('Store order approval (integration)', () => {
       const firstSend = new Date('2026-11-05T12:33:00.000Z');
       await Promise.all([deliveryScheduler.scan(firstSend), deliveryScheduler.scan(firstSend)]);
       expect(send).toHaveBeenCalledTimes(2);
-      for (const [instanceName, phone, text] of send.mock.calls) {
+      for (const [instanceName, phone, text, , options] of send.mock.calls) {
         expect(instanceName).toBe(instance.instanceName);
         expect(recipients).toContain(phone);
-        expect(text).toContain('Loja teste: 2 pedidos aguardando separação.');
-        expect(text).toContain('#pending-1 · 33 min');
-        expect(text).toContain('#pending-2 · Mariana Costa · 24 dias, 22 h e 27 min');
+        expect(text).toBe([
+          '📦 *PEDIDOS AGUARDANDO SEPARAÇÃO*',
+          'Loja teste · 2 pedidos',
+          '',
+          '📋 Pedido #pending-2',
+          'Mariana Costa',
+          '⏱️ há 24 dias',
+          '',
+          '📋 Pedido #pending-1',
+          '⏱️ há 33 minutos',
+        ].join('\n'));
         expect(text).not.toContain('foreign-1');
+        expect(text).not.toMatch(/https?:\/\/|Confira em Entregas/);
+        expect(options).toEqual({ linkPreview: false });
       }
       expect(send.mock.calls.map(([, phone]) => phone).sort()).toEqual(recipients);
       const failedPhone = send.mock.calls[0][1];
@@ -576,8 +638,8 @@ describe('Store order approval (integration)', () => {
       await Promise.all([deliveryScheduler.scan(nextReminderAt), deliveryScheduler.scan(nextReminderAt)]);
       expect(send).toHaveBeenCalledTimes(4);
       expect(send.mock.calls[3][1]).not.toBe(failedPhone);
-      expect(send.mock.calls[3][2]).toContain('1 pedido aguardando separação');
-      expect(send.mock.calls[3][2]).toContain('#pending-2 · Mariana Costa');
+      expect(send.mock.calls[3][2]).toContain('Loja teste · 1 pedido');
+      expect(send.mock.calls[3][2]).toContain('📋 Pedido #pending-2\nMariana Costa');
       expect(send.mock.calls[3][2]).not.toContain('#pending-1');
 
       await deliveryScheduler.scan(new Date('2026-11-05T13:04:00.000Z'));
@@ -599,6 +661,120 @@ describe('Store order approval (integration)', () => {
     } finally {
       send.mockRestore();
       directory.mockRestore();
+      configured.mockRestore();
+    }
+  });
+
+  it('pauses and resumes WhatsApp reminders without discarding store settings or marking history', async () => {
+    const evolution = app.get(EvolutionClient);
+    const configured = vi.spyOn(evolution, 'configured', 'get').mockReturnValue(true);
+    const send = vi.spyOn(evolution, 'sendText').mockResolvedValue({ externalMessageId: 'reminder', raw: {} });
+
+    try {
+      const store = await createStore(ownerA);
+      const instance = await prisma.whatsAppInstance.create({ data: {
+        tenantId: ownerA.tenantId, name: 'WhatsApp loja', instanceName: `pause-reminder-${randomUUID()}`, status: 'CONNECTED',
+      } });
+      const settings = {
+        whatsappInstanceId: instance.id,
+        separationReminderMinutes: 5,
+        separationReminderWhatsAppRecipients: ['5511912345678'],
+      };
+      const enabledStore = await prisma.store.update({ where: { tenantId: ownerA.tenantId, id: store.id }, data: settings });
+      expect(enabledStore.separationReminderWhatsAppEnabled).toBe(true);
+      const order = await approve(store.id, store.secret, 'pause-reminder');
+      expect(order.statusCode).toBe(200);
+
+      const patch = (owner: SeededTenant, enabled: boolean | null) => app.inject({
+        method: 'PATCH', url: `/api/store-orders/stores/${store.id}`, headers: authHeaders(owner),
+        payload: { separationReminderWhatsAppEnabled: enabled },
+      });
+      expect((await patch(ownerB, false)).statusCode).toBe(404);
+      expect((await patch(ownerA, null)).statusCode).toBe(400);
+      const paused = await patch(ownerA, false);
+      expect(paused.statusCode).toBe(200);
+      expect(paused.json()).toMatchObject({ ...settings, separationReminderWhatsAppEnabled: false });
+      const managed = await app.inject({ method: 'GET', url: '/api/store-orders/stores/manage', headers: authHeaders(ownerA) });
+      expect(managed.json()).toEqual([expect.objectContaining({ id: store.id, separationReminderWhatsAppEnabled: false })]);
+
+      const dueAt = new Date('2026-11-05T12:05:00Z');
+      await deliveryScheduler.scan(dueAt);
+      await app.get(StoreOrderWhatsAppReminderService).sendDue(ownerA.tenantId, enabledStore, dueAt);
+      expect(send).not.toHaveBeenCalled();
+      const orderWhere = { tenantId: ownerA.tenantId, id: order.json<{ id: string }>().id };
+      expect((await prisma.storeOrder.findUniqueOrThrow({ where: orderWhere })).separationReminderSentAt).toEqual(dueAt);
+      expect(await prisma.storeOrderWhatsAppReminder.count({ where: { tenantId: ownerA.tenantId, orderId: orderWhere.id } })).toBe(0);
+
+      const resumed = await patch(ownerA, true);
+      expect(resumed.statusCode).toBe(200);
+      expect(resumed.json()).toMatchObject({ ...settings, separationReminderWhatsAppEnabled: true });
+      await deliveryScheduler.scan(new Date('2026-11-05T12:06:00Z'));
+      await deliveryScheduler.scan(new Date('2026-11-05T12:07:00Z'));
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith(instance.instanceName, settings.separationReminderWhatsAppRecipients[0],
+        expect.stringContaining('📋 Pedido #pause-reminder'), undefined, { linkPreview: false });
+    } finally {
+      send.mockRestore();
+      configured.mockRestore();
+    }
+  });
+
+  it('waits from manual order creation and shows the customer and age since creation without a link', async () => {
+    const evolution = app.get(EvolutionClient);
+    const configured = vi.spyOn(evolution, 'configured', 'get').mockReturnValue(true);
+    const send = vi.spyOn(evolution, 'sendText').mockResolvedValue({ externalMessageId: 'reminder', raw: {} });
+
+    try {
+      const store = await createStore(ownerA);
+      const instance = await prisma.whatsAppInstance.create({ data: {
+        tenantId: ownerA.tenantId, name: 'WhatsApp loja', instanceName: `manual-reminder-${randomUUID()}`, status: 'CONNECTED',
+      } });
+      const recipient = '5511912345678';
+      await prisma.store.update({ where: { tenantId: ownerA.tenantId, id: store.id }, data: {
+        whatsappInstanceId: instance.id,
+        separationReminderMinutes: 5,
+        separationReminderWhatsAppRecipients: [recipient],
+      } });
+      const contact = await prisma.contact.create({ data: { tenantId: ownerA.tenantId, name: 'Cliente do manual' } });
+      const response = await app.inject({
+        method: 'POST', url: '/api/store-orders/manual', headers: authHeaders(ownerA),
+        payload: { storeId: store.id, contactId: contact.id, orderText: 'Itens anotados no CRM' },
+      });
+      expect(response.statusCode).toBe(201);
+      const order = await prisma.storeOrder.findUniqueOrThrow({ where: { id: response.json().id, tenantId: ownerA.tenantId } });
+      const earlyScan = new Date(order.createdAt.getTime() + 60_000);
+      const oldApproval = new Date(earlyScan.getTime() - 59 * 60_000);
+      await prisma.storeOrder.update({
+        where: { id: order.id, tenantId: ownerA.tenantId }, data: { approvedAt: oldApproval },
+      });
+      expect((await approve(store.id, store.secret, '123', oldApproval.toISOString())).statusCode).toBe(200);
+
+      await deliveryScheduler.scan(earlyScan);
+      expect((await prisma.storeOrder.findUniqueOrThrow({ where: { id: order.id, tenantId: ownerA.tenantId } })).separationReminderSentAt).toBeNull();
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        instance.instanceName, recipient,
+        '📦 *PEDIDOS AGUARDANDO SEPARAÇÃO*\nLoja teste · 1 pedido\n\n📋 Pedido #123\n⏱️ há 59 minutos',
+        undefined, { linkPreview: false },
+      );
+
+      const dueAt = new Date(order.createdAt.getTime() + 5 * 60_000);
+      await deliveryScheduler.scan(dueAt);
+      expect((await prisma.storeOrder.findUniqueOrThrow({ where: { id: order.id, tenantId: ownerA.tenantId } })).separationReminderSentAt).toEqual(dueAt);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send).toHaveBeenLastCalledWith(
+        instance.instanceName, recipient,
+        [
+          '📦 *PEDIDOS AGUARDANDO SEPARAÇÃO*',
+          'Loja teste · 1 pedido',
+          '',
+          '📋 Cliente do manual',
+          'Pedido criado manualmente',
+          '⏱️ há 5 minutos',
+        ].join('\n'),
+        undefined, { linkPreview: false },
+      );
+    } finally {
+      send.mockRestore();
       configured.mockRestore();
     }
   });
@@ -634,7 +810,7 @@ describe('Store order approval (integration)', () => {
       send.mockResolvedValue({ externalMessageId: 'reminder', raw: {} });
       await scanAt('12:12');
       expect(send).toHaveBeenCalledTimes(4);
-      expect(send.mock.calls[3][2]).toContain('#123 · 12 min');
+      expect(send.mock.calls[3][2]).toContain('📋 Pedido #123\n⏱️ há 12 minutos');
     } finally {
       send.mockRestore();
       configured.mockRestore();

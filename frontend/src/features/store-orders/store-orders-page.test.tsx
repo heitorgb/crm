@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Link, MemoryRouter, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 const mocks = vi.hoisted(() => ({
   startConversation: vi.fn(),
   sendMessage: vi.fn(),
+  useWhatsAppInstances: vi.fn(() => ({ data: { data: [] } })),
   createOrder: vi.fn(),
   listOrders: vi.fn(),
   getOrder: vi.fn(),
@@ -17,7 +18,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/providers/use-realtime', () => ({ useRealtime: () => ({ socket: null }) }));
 vi.mock('@/features/whatsapp/queries', () => ({
-  useWhatsAppInstances: () => ({ data: { data: [{ id: 'instance-1', name: 'WhatsApp conectado', status: 'CONNECTED' }] } }),
+  useWhatsAppInstances: mocks.useWhatsAppInstances,
 }));
 vi.mock('@/features/contacts/contact-picker', () => ({
   ContactPicker: ({ onValueChange }: { onValueChange: (id: string) => void }) =>
@@ -35,7 +36,7 @@ vi.mock('@/lib/api-client', () => ({
     if (path === '/store-orders/manual') return mocks.createOrder(options);
     if (path === '/store-orders/order-1') return mocks.getOrder();
     if (path === '/store-orders/order-1/contact') return mocks.linkContact(options);
-    if (path === '/store-orders/order-1/status') return mocks.updateStatus(options);
+    if (/^\/store-orders\/order-\d+\/status$/.test(path)) return mocks.updateStatus(options, path);
     throw new Error(`Rota inesperada: ${path}`);
   },
 }));
@@ -56,7 +57,7 @@ async function fillManualOrder() {
   await screen.findByRole('option', { name: 'Loja' });
   fireEvent.change(screen.getByLabelText('Loja'), { target: { value: 'store-1' } });
   fireEvent.click(screen.getByRole('button', { name: 'Escolher contato' }));
-  fireEvent.change(screen.getByLabelText('Texto do pedido'), { target: { value: 'Texto enviado ao contato' } });
+  fireEvent.change(screen.getByLabelText('Texto do pedido'), { target: { value: '  Dois kits de limpeza  ' } });
 }
 
 it('filters orders using a store button with only its logo visible', async () => {
@@ -75,6 +76,32 @@ it('filters orders using a store button with only its logo visible', async () =>
   expect(allStores.getAttribute('aria-pressed')).toBe('false');
   fireEvent.click(allStores);
   expect(allStores.getAttribute('aria-pressed')).toBe('true');
+});
+
+it('opens and focuses the mobile search and clears its filter when closed', async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<MemoryRouter><QueryClientProvider client={queryClient}><StoreOrdersPage /></QueryClientProvider></MemoryRouter>);
+
+  const toggle = screen.getByRole('button', { name: 'Buscar pedidos', expanded: false });
+  const searchArea = document.getElementById(toggle.getAttribute('aria-controls') ?? '');
+  expect(toggle.classList.contains('md:hidden')).toBe(true);
+  expect(searchArea?.classList.contains('hidden')).toBe(true);
+  expect(searchArea?.classList.contains('md:block')).toBe(true);
+
+  fireEvent.click(toggle);
+  const input = screen.getByRole('textbox', { name: 'Buscar pedido ou cliente' });
+  expect(searchArea?.classList.contains('hidden')).toBe(false);
+  expect(document.activeElement).toBe(input);
+  fireEvent.change(input, { target: { value: 'Ana' } });
+  await waitFor(() => expect(mocks.listOrders).toHaveBeenCalledWith('/store-orders?search=Ana'));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Fechar busca', expanded: true }));
+  expect(searchArea?.classList.contains('hidden')).toBe(true);
+  expect(screen.getByRole('button', { name: 'Buscar pedidos', expanded: false })).toBe(toggle);
+
+  fireEvent.click(toggle);
+  const reopened = screen.getByRole<HTMLInputElement>('textbox', { name: 'Buscar pedido ou cliente' });
+  expect(reopened.value).toBe('');
 });
 
 describe('Novo pedido manual', () => {
@@ -114,31 +141,52 @@ describe('Novo pedido manual', () => {
     expect(screen.queryByText('?novo=1')).toBeNull();
   });
 
-  it('sends the message before creating the order', async () => {
+  it('creates the order without a WhatsApp connection or a customer message', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(<MemoryRouter><QueryClientProvider client={queryClient}><StoreOrdersPage /></QueryClientProvider></MemoryRouter>);
     await fillManualOrder();
-    fireEvent.click(screen.getByRole('button', { name: 'Enviar mensagem e criar pedido' }));
+    expect(screen.queryByLabelText('Enviar pelo WhatsApp')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Criar pedido' }));
 
     await waitFor(() => expect(mocks.createOrder).toHaveBeenCalledOnce());
-    expect(mocks.startConversation).toHaveBeenCalledWith({ contactId: 'contact-1', whatsappInstanceId: 'instance-1' });
-    expect(mocks.sendMessage).toHaveBeenCalledWith('conversation-1', 'Texto enviado ao contato', false);
-    expect(mocks.sendMessage.mock.invocationCallOrder[0]).toBeLessThan(mocks.createOrder.mock.invocationCallOrder[0]);
+    expect(mocks.createOrder).toHaveBeenCalledWith({
+      method: 'POST',
+      body: { requestId: expect.any(String), storeId: 'store-1', contactId: 'contact-1', orderText: 'Dois kits de limpeza' },
+    });
+    expect(mocks.useWhatsAppInstances).not.toHaveBeenCalled();
+    expect(mocks.startConversation).not.toHaveBeenCalled();
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
-  it('does not resend the message when saving the order is retried', async () => {
+  it('reuses the request ID when the same order is retried', async () => {
     mocks.createOrder.mockRejectedValueOnce(new Error('Falha ao salvar'));
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(<MemoryRouter><QueryClientProvider client={queryClient}><StoreOrdersPage /></QueryClientProvider></MemoryRouter>);
     await fillManualOrder();
-    fireEvent.click(screen.getByRole('button', { name: 'Enviar mensagem e criar pedido' }));
-    await screen.findByText(/Mensagem enviada, mas o pedido não foi salvo/);
-    fireEvent.click(screen.getByRole('button', { name: 'Salvar pedido' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Criar pedido' }));
+    await screen.findByText('Falha ao salvar');
+    fireEvent.click(screen.getByRole('button', { name: 'Criar pedido' }));
 
     await waitFor(() => expect(mocks.createOrder).toHaveBeenCalledTimes(2));
-    expect(mocks.sendMessage).toHaveBeenCalledOnce();
-    expect(mocks.createOrder.mock.calls[0][0].body.requestId).toBe(mocks.createOrder.mock.calls[1][0].body.requestId);
+    expect(mocks.createOrder.mock.calls[0][0]).toEqual(mocks.createOrder.mock.calls[1][0]);
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('uses a new request ID when the order is edited after a failed save', async () => {
+    mocks.createOrder.mockRejectedValueOnce(new Error('Falha ao salvar'));
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<MemoryRouter><QueryClientProvider client={queryClient}><StoreOrdersPage /></QueryClientProvider></MemoryRouter>);
+    await fillManualOrder();
+    fireEvent.click(screen.getByRole('button', { name: 'Criar pedido' }));
+    await screen.findByText('Falha ao salvar');
+    fireEvent.change(screen.getByLabelText('Texto do pedido'), { target: { value: 'Três kits de limpeza' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Criar pedido' }));
+
+    await waitFor(() => expect(mocks.createOrder).toHaveBeenCalledTimes(2));
+    const [original, edited] = mocks.createOrder.mock.calls.map(([request]) => request.body);
+    expect(edited.orderText).toBe('Três kits de limpeza');
+    expect(edited.requestId).not.toBe(original.requestId);
   });
 });
 
@@ -197,7 +245,118 @@ describe('Aviso ao mudar o status do pedido', () => {
     expect(screen.getByRole('dialog').textContent).toContain('Separado');
     expect(screen.getByRole('button', { name: 'Em rota' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Separado' })).toBeNull();
-    expect(mocks.updateStatus).toHaveBeenCalledExactlyOnceWith({ method: 'PATCH', body: { status: 'SEPARADO' } });
+    expect(mocks.updateStatus).toHaveBeenCalledExactlyOnceWith(
+      { method: 'PATCH', body: { status: 'SEPARADO' } }, '/store-orders/order-1/status',
+    );
+  });
+});
+
+describe('Movimentação de pedidos em lote', () => {
+  const baseOrder = {
+    orderText: null, approvedAt: '2026-11-05T12:00:00.000Z', enteredRouteAt: null,
+    deliveryDueAt: null, deliveryConfirmationMode: null, deliveryConfirmationSource: null,
+    store: { id: 'store-1', name: 'Loja', logoUpdatedAt: null },
+  };
+  const ana = { ...baseOrder, id: 'order-1', externalOrderId: '101', customerName: 'Ana',
+    contact: { id: 'contact-1', name: 'Ana', address: null } };
+  const bia = { ...baseOrder, id: 'order-2', externalOrderId: '102', customerName: 'Bia',
+    contact: { id: 'contact-2', name: 'Bia', address: null } };
+  const caio = { ...baseOrder, id: 'order-3', externalOrderId: '103', customerName: 'Caio',
+    contact: { id: 'contact-3', name: 'Caio', address: null } };
+
+  async function enterSelection(data: unknown[]) {
+    mocks.listOrders.mockResolvedValue({ data, counts: {} });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<MemoryRouter><QueryClientProvider client={queryClient}><StoreOrdersPage /></QueryClientProvider></MemoryRouter>);
+    const toggle = await screen.findByRole('button', { name: 'Selecionar pedidos', expanded: false });
+    expect(toggle.closest('header')).toBe(screen.getByRole('heading', { name: 'Entrega', level: 1 }).closest('header'));
+    fireEvent.click(toggle);
+  }
+
+  it.each([
+    ['SEPARANDO', 'SEPARADO', 'Separado'],
+    ['SEPARADO', 'EM_ROTA', 'Em rota'],
+  ])('uses the status endpoint for every selected order moving from %s to %s', async (before, status, label) => {
+    mocks.updateStatus.mockResolvedValue({ status, statusNotification: { status: 'SENT' } });
+    await enterSelection([{ ...ana, status: before }, { ...bia, status: before }, { ...caio, status: before }]);
+    fireEvent.click(screen.getByRole('checkbox', { name: /Ana/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Bia/ }));
+    const destination = screen.getByRole('combobox', { name: 'Status de destino' });
+    expect(within(destination).getByRole('option', { name: label })).toBeTruthy();
+    fireEvent.change(destination, { target: { value: status } });
+    fireEvent.click(screen.getByRole('button', { name: 'Mover pedidos' }));
+
+    expect(await screen.findByText('Pedidos atualizados: 2 de 2. Avisos enviados: 2.')).toBeTruthy();
+    expect(mocks.updateStatus.mock.calls).toEqual([
+      [{ method: 'PATCH', body: { status } }, '/store-orders/order-1/status'],
+      [{ method: 'PATCH', body: { status } }, '/store-orders/order-2/status'],
+    ]);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+  });
+
+  it('offers only statuses allowed for all checked orders', async () => {
+    await enterSelection([{ ...ana, status: 'SEPARANDO' }, { ...bia, status: 'SEPARADO' }]);
+    fireEvent.click(screen.getByRole('button', { name: 'Selecionar todos da lista' }));
+    expect(screen.getAllByRole('checkbox', { checked: true })).toHaveLength(2);
+
+    const destination = screen.getByRole('combobox', { name: 'Status de destino' });
+    expect(within(destination).getAllByRole('option').map((option) => option.textContent)).toEqual(['Escolha o status', 'Observação']);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Mover pedidos' }).disabled).toBe(true);
+  });
+
+  it('dismisses the floating success notice after five seconds', async () => {
+    mocks.updateStatus.mockResolvedValue({ status: 'SEPARANDO', statusNotification: { status: 'SKIPPED' } });
+    await enterSelection([{ ...ana, status: 'PENDENTE_SEPARACAO' }]);
+    fireEvent.click(screen.getByRole('checkbox', { name: /Ana/ }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Status de destino' }), { target: { value: 'SEPARANDO' } });
+
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Mover pedidos' }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+      const notice = screen.getByText('Pedidos atualizados: 1 de 1.');
+      expect(notice.parentElement?.classList.contains('fixed')).toBe(true);
+
+      act(() => { vi.advanceTimersByTime(5_000); });
+      expect(screen.queryByText('Pedidos atualizados: 1 de 1.')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Ver falhas do último lote' })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports notification and update failures separately and retries only the unconfirmed order', async () => {
+    mocks.updateStatus
+      .mockResolvedValueOnce({ status: 'SEPARADO', statusNotification: { status: 'SENT' } })
+      .mockResolvedValueOnce({ status: 'SEPARADO', statusNotification: { status: 'FAILED', message: 'O WhatsApp da loja está desconectado.' } })
+      .mockRejectedValueOnce(new Error('O pedido foi alterado por outro usuário.'))
+      .mockResolvedValueOnce({ status: 'SEPARADO', statusNotification: { status: 'SENT' } });
+    await enterSelection([ana, bia, caio].map((order) => ({ ...order, status: 'SEPARANDO' })));
+    fireEvent.click(screen.getByRole('button', { name: 'Selecionar todos da lista' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Status de destino' }), { target: { value: 'SEPARADO' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Mover pedidos' }));
+
+    const summary = 'Pedidos atualizados: 2 de 3. Avisos enviados: 1. Falhas: 2.';
+    expect(await screen.findByText(summary)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar confirmação' }));
+    expect(screen.queryByText(summary)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Ver falhas do último lote' }));
+    const dialog = screen.getByRole('dialog', { name: 'Falhas do último lote' });
+    const issues = within(dialog).getByRole('list', { name: 'Falhas na operação em lote' });
+    expect(issues.textContent).toContain('Bia · Loja · #102');
+    expect(issues.textContent).toContain('O WhatsApp da loja está desconectado.');
+    expect(issues.textContent).toContain('Caio · Loja · #103');
+    expect(issues.textContent).toContain('Atualização não confirmada.');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Fechar' }));
+    expect(screen.getAllByRole('checkbox', { checked: true })).toEqual([screen.getByRole('checkbox', { name: /Caio/ })]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Mover pedidos' }));
+    expect(await screen.findByText('Pedidos atualizados: 1 de 1. Avisos enviados: 1.')).toBeTruthy();
+    expect(mocks.updateStatus).toHaveBeenCalledTimes(4);
+    expect(mocks.updateStatus).toHaveBeenLastCalledWith(
+      { method: 'PATCH', body: { status: 'SEPARADO' } }, '/store-orders/order-3/status',
+    );
   });
 });
 
@@ -208,7 +367,10 @@ it('shows quantities, prices and the order total when opening an order', async (
     deliveryDueAt: null, deliveryConfirmationMode: null, deliveryConfirmationSource: null,
     store: { id: 'store-1', name: 'Loja', logoUpdatedAt: null }, contact: null,
   };
-  mocks.listOrders.mockResolvedValue({ data: [order], counts: { PENDENTE_SEPARACAO: 1 } });
+  mocks.listOrders.mockImplementation(async (path: string) => ({
+    data: path.includes('status=SEPARANDO') ? [] : [order],
+    counts: { PENDENTE_SEPARACAO: 1 },
+  }));
   mocks.getOrder.mockResolvedValue({ ...order, items: [{ productCode: '42', description: 'Peça azul',
     quantity: '2.0000', unitPrice: '25.5000', lineTotal: '51.0000' }], totalAmount: '51.0000' });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -217,7 +379,8 @@ it('shows quantities, prices and the order total when opening an order', async (
   expect(screen.getByRole('button', { name: 'Separando: 0 pedidos' }).className).toContain('bg-orange-700');
   const separatingCard = screen.getByRole('button', { name: 'Separando: 0 pedidos' });
   fireEvent.click(separatingCard);
-  expect(screen.getByText('Nenhum pedido encontrado.')).toBeTruthy();
+  expect(await screen.findByText('Nenhum pedido encontrado.')).toBeTruthy();
+  expect(mocks.listOrders).toHaveBeenCalledWith('/store-orders?status=SEPARANDO');
   fireEvent.click(separatingCard);
   fireEvent.click(await screen.findByRole('button', { name: /Ana/ }));
   expect(screen.getByRole('button', { name: 'Separando' }).className).toContain('bg-orange-700');
@@ -247,7 +410,7 @@ it('flags orders that are still waiting for separation after the reminder', asyn
   expect(within(screen.getByRole('button', { name: /Bia/ })).queryByText('Atrasado')).toBeNull();
 });
 
-it('hides delivered orders and preserves active orders whose cards are disabled', async () => {
+it('shows delivered orders by tapping the header icon and pages through the history', async () => {
   mocks.getCards.mockResolvedValue({ statuses: ['PENDENTE_SEPARACAO', 'ENTREGUE'] });
   const order = {
     id: 'order-1', externalOrderId: '123', customerName: 'Ana', orderText: null,
@@ -255,13 +418,45 @@ it('hides delivered orders and preserves active orders whose cards are disabled'
     deliveryDueAt: null, deliveryConfirmationMode: null, deliveryConfirmationSource: null,
     store: { id: 'store-1', name: 'Loja', logoUpdatedAt: null }, contact: null,
   };
-  mocks.listOrders.mockResolvedValue({ data: [
-    order, { ...order, id: 'order-2', customerName: 'Bia', status: 'ENTREGUE' },
-  ], counts: { SEPARANDO: 1, ENTREGUE: 1 } });
+  mocks.listOrders.mockImplementation(async (path: string) => {
+    const params = new URLSearchParams(path.split('?')[1]);
+    const delivered = params.get('status') === 'ENTREGUE';
+    const older = params.get('page') === '2';
+    const filtered = params.has('storeId') || params.has('search');
+    return {
+      data: delivered
+        ? [{ ...order, id: older ? 'order-3' : 'order-2', customerName: older ? 'Clara' : 'Bia', status: 'ENTREGUE' }]
+        : [order],
+      counts: { SEPARANDO: 1, ENTREGUE: filtered ? 1 : 201 },
+      meta: { totalPages: delivered && !filtered ? 2 : 1 },
+    };
+  });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<MemoryRouter><QueryClientProvider client={queryClient}><StoreOrdersPage /></QueryClientProvider></MemoryRouter>);
   expect(await screen.findByRole('button', { name: /Ana/ })).toBeTruthy();
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Separando: 1 pedido' })).toBeNull());
-  expect(screen.queryByRole('button', { name: /Entregues/ })).toBeNull();
+  const delivered = screen.getByRole('button', { name: 'Pedidos entregues: 201', pressed: false });
+  expect(delivered.nextElementSibling).toBe(screen.getByRole('button', { name: 'Buscar pedidos' }));
   expect(screen.queryByRole('button', { name: /Bia/ })).toBeNull();
+
+  fireEvent.click(delivered);
+  expect(await screen.findByRole('button', { name: /Bia/ })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Ana/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Selecionar pedidos' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Pedidos entregues: 201', pressed: true })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Próxima' }));
+  expect(await screen.findByRole('button', { name: /Clara/ })).toBeTruthy();
+  expect(mocks.listOrders).toHaveBeenCalledWith('/store-orders?status=ENTREGUE&page=2');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Filtrar por Loja' }));
+  expect(await screen.findByRole('button', { name: 'Pedidos entregues: 1', pressed: true })).toBeTruthy();
+  expect(mocks.listOrders).toHaveBeenCalledWith('/store-orders?storeId=store-1&status=ENTREGUE');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Buscar pedidos' }));
+  fireEvent.change(screen.getByPlaceholderText('Buscar pedido ou cliente'), { target: { value: 'Bia' } });
+  await waitFor(() => expect(mocks.listOrders).toHaveBeenCalledWith('/store-orders?storeId=store-1&search=Bia&status=ENTREGUE'));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Voltar aos pedidos em andamento' }));
+  expect(await screen.findByRole('button', { name: /Ana/ })).toBeTruthy();
 });

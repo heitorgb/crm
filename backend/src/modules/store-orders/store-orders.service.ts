@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { MessageStatus, Prisma, StoreOrderStatus } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { AppException } from '../../common/errors/app.exception.js';
+import { buildPage, skipOf } from '../../common/http/pagination.js';
 import { TenantContextService } from '../../common/tenant-context/tenant-context.service.js';
 import { phoneFromJid } from '../../common/whatsapp/jid.js';
 import { PrismaService } from '../../infrastructure/prisma/prisma.service.js';
@@ -18,7 +19,7 @@ import { ConversationProcessingService } from '../conversations/conversation-pro
 import { ConversationsService } from '../conversations/conversations.service.js';
 import { StoreAccessService } from '../store-access/store-access.service.js';
 import { EvolutionClient } from '../whatsapp/evolution/evolution.client.js';
-import type { ApprovedOrderDto, CreateManualOrderDto, CreateStoreDto, UpdateStoreDto } from './store-orders.dto.js';
+import { STORE_ORDERS_PAGE_SIZE, type ApprovedOrderDto, type CreateManualOrderDto, type CreateStoreDto, type ListStoreOrdersDto, type UpdateStoreDto } from './store-orders.dto.js';
 
 const STATUS_MESSAGES: Partial<Record<StoreOrderStatus, string>> = {
   SEPARADO: 'Seu pedido está separado e pronto para envio! 📦',
@@ -32,6 +33,7 @@ const MANAGED_STORE_SELECT = {
   deliveryConfirmationMode: true,
   whatsappInstanceId: true,
   separationReminderMinutes: true,
+  separationReminderWhatsAppEnabled: true,
   separationReminderWhatsAppRecipients: true,
   active: true,
   createdAt: true,
@@ -154,6 +156,8 @@ export class StoreOrdersService {
         ...(dto.active !== undefined ? { active: dto.active } : {}),
         ...(changesInstance ? { whatsappInstanceId: instanceId } : {}),
         ...(dto.separationReminderMinutes !== undefined ? { separationReminderMinutes: dto.separationReminderMinutes } : {}),
+        ...(dto.separationReminderWhatsAppEnabled !== undefined
+          ? { separationReminderWhatsAppEnabled: dto.separationReminderWhatsAppEnabled } : {}),
         ...(reminderRecipients !== undefined ? { separationReminderWhatsAppRecipients: reminderRecipients } : {}) },
       select: MANAGED_STORE_SELECT,
     }).catch((error: unknown) => {
@@ -282,7 +286,7 @@ export class StoreOrdersService {
     return { statuses: tenant.deliveryVisibleStatuses };
   }
 
-  async listOrders(storeId?: string, search?: string) {
+  async listOrders({ storeId, search, status, page = 1 }: ListStoreOrdersDto) {
     const { tenantId } = this.tenantContext.requireContext();
     if (storeId && !/^[0-9a-f-]{36}$/i.test(storeId)) {
       throw new AppException('STORE_ID_INVALID', 'Loja inválida.', 400);
@@ -291,7 +295,6 @@ export class StoreOrdersService {
     const scope = await this.storeAccess.current();
     const where: Prisma.StoreOrderWhereInput = {
       tenantId,
-      status: { not: 'ENTREGUE' },
       AND: [this.storeAccess.storeOrderFilter(scope)],
       ...(storeId ? { storeId } : {}),
       ...(term ? { OR: [
@@ -302,15 +305,24 @@ export class StoreOrdersService {
     };
     const [data, grouped] = await this.prisma.$transaction([
       this.prisma.storeOrder.findMany({
-        where,
+        where: { ...where, status: status ?? { not: 'ENTREGUE' } },
         omit: { items: true },
         include: { store: { select: { id: true, name: true, logoUpdatedAt: true } }, contact: { select: { id: true, name: true, address: true } } },
-        orderBy: { approvedAt: 'desc' },
-        take: 200,
+        orderBy: [
+          ...(status === 'ENTREGUE' ? [{ deliveredAt: { sort: 'desc', nulls: 'last' } } as const] : []),
+          { approvedAt: 'desc' },
+          { id: 'desc' },
+        ],
+        skip: skipOf(page, STORE_ORDERS_PAGE_SIZE),
+        take: STORE_ORDERS_PAGE_SIZE,
       }),
       this.prisma.storeOrder.groupBy({ by: ['status'], where, _count: { _all: true } }),
     ]);
-    return { data, counts: Object.fromEntries(grouped.map((item) => [item.status, item._count._all])) };
+    const counts = Object.fromEntries(grouped.map((item) => [item.status, item._count._all]));
+    const total = status
+      ? counts[status] ?? 0
+      : grouped.reduce((sum, item) => sum + (item.status === 'ENTREGUE' ? 0 : item._count._all), 0);
+    return { ...buildPage(data, total, page, STORE_ORDERS_PAGE_SIZE), counts };
   }
 
   async getOrder(id: string) {

@@ -10,7 +10,7 @@ import { JOB_NAMES, JOB_QUEUE, type JobQueue } from '../../infrastructure/queue/
 import { MODULE_KEYS } from '../modules/modules.constants.js';
 import { ModulesService } from '../modules/modules.service.js';
 import { hasFullStoreAccess } from '../store-access/store-access.service.js';
-import { StoreOrderWhatsAppReminderService, UNSEPARATED_STATUSES } from './store-order-whatsapp-reminder.service.js';
+import { dueSeparationOrders, isManualStoreOrder, StoreOrderWhatsAppReminderService } from './store-order-whatsapp-reminder.service.js';
 
 const SCAN_INTERVAL_MS = 60_000;
 const SYSTEM_USER_ID = '00000000-0000-4000-8000-000000000001';
@@ -95,34 +95,35 @@ export class StoreOrderDeliverySchedulerService implements OnModuleInit {
       where: { tenantId, active: true, separationReminderMinutes: { not: null } },
       select: {
         id: true, name: true, separationReminderMinutes: true,
-        whatsappInstanceId: true, separationReminderWhatsAppRecipients: true,
+        whatsappInstanceId: true, separationReminderWhatsAppEnabled: true, separationReminderWhatsAppRecipients: true,
       },
     });
     const reminders: SeparationReminder[] = [];
     for (const store of stores) {
       if (store.separationReminderMinutes === null) continue;
+      const cutoff = new Date(now.getTime() - store.separationReminderMinutes * 60_000);
+      const dueOrder = dueSeparationOrders(tenantId, store.id, cutoff);
       const overdue = await this.prisma.storeOrder.findMany({
-        where: {
-          tenantId, storeId: store.id, status: { in: UNSEPARATED_STATUSES }, separationReminderSentAt: null,
-          approvedAt: { lte: new Date(now.getTime() - store.separationReminderMinutes * 60_000) },
-        },
-        select: { id: true, customerName: true, externalOrderId: true, approvedAt: true },
+        where: { ...dueOrder, separationReminderSentAt: null },
+        select: { id: true, customerName: true, externalOrderId: true, approvedAt: true, createdAt: true },
         orderBy: { approvedAt: 'asc' },
         take: REMINDER_BATCH_SIZE,
       });
       for (const order of overdue) {
         const marked = await this.prisma.storeOrder.updateMany({
-          where: { id: order.id, tenantId, status: { in: UNSEPARATED_STATUSES }, separationReminderSentAt: null },
+          where: { ...dueOrder, id: order.id, separationReminderSentAt: null },
           data: { separationReminderSentAt: now },
         });
         if (marked.count === 0) continue;
         this.realtime.emitToTenant(tenantId, 'store-order.updated', { orderId: order.id });
+        const manual = isManualStoreOrder(order.externalOrderId);
+        const waitingSince = manual ? order.createdAt : order.approvedAt;
         reminders.push({
           storeId: store.id,
           customer: order.customerName?.trim()
-            || (order.externalOrderId.startsWith('manual:') ? 'Pedido manual' : `Pedido #${order.externalOrderId}`),
+            || (manual ? 'Pedido manual' : `Pedido #${order.externalOrderId}`),
           store: store.name,
-          waitingMinutes: Math.floor((now.getTime() - order.approvedAt.getTime()) / 60_000),
+          waitingMinutes: Math.floor((now.getTime() - waitingSince.getTime()) / 60_000),
         });
       }
     }

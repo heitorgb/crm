@@ -14,6 +14,12 @@ import { StoresSettingsTab } from './stores-settings-tab';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.resetAllMocks(); });
 
+const configuredStore = {
+  id: 'store-1', name: 'Loja 1', externalCode: 'loja-1', deliveryConfirmationMode: 'AUTOMATIC',
+  whatsappInstanceId: 'instance-1', separationReminderMinutes: 10, separationReminderWhatsAppEnabled: true,
+  separationReminderWhatsAppRecipients: ['5511912345678'], active: true, logoUpdatedAt: null,
+};
+
 it('saves and clears the WhatsApp recipients for an individual store', async () => {
   vi.spyOn(window, 'Image').mockImplementation(function () {
     const image = document.createElement('img');
@@ -21,11 +27,7 @@ it('saves and clears the WhatsApp recipients for an individual store', async () 
     return image;
   });
   const avatarUrl = 'https://example.com/ana.jpg';
-  const store = {
-    id: 'store-1', name: 'Loja 1', externalCode: 'loja-1', deliveryConfirmationMode: 'AUTOMATIC',
-    whatsappInstanceId: 'instance-1', separationReminderMinutes: 10, separationReminderWhatsAppRecipients: ['5511912345678'],
-    active: true, logoUpdatedAt: null,
-  };
+  const store = { ...configuredStore };
   mocks.apiRequest.mockImplementation((path: string, options?: { body: { separationReminderWhatsAppRecipients: string[] } }) => {
     if (path === '/store-orders/stores/manage') return Promise.resolve([store]);
     if (path === '/store-orders/stores/store-1/reminder-contacts') {
@@ -71,4 +73,34 @@ it('saves and clears the WhatsApp recipients for an individual store', async () 
   await waitFor(() => expect(mocks.apiRequest).toHaveBeenCalledWith('/store-orders/stores/store-1', {
     method: 'PATCH', body: { separationReminderWhatsAppRecipients: [] },
   }));
+});
+
+it('pauses and resumes WhatsApp reminders without removing the interval or recipients', async () => {
+  let store = { ...configuredStore };
+  mocks.apiRequest.mockImplementation((path: string, options?: { body: { separationReminderWhatsAppEnabled: boolean } }) => {
+    if (path === '/store-orders/stores/manage') return Promise.resolve([store]);
+    if (path === '/store-orders/stores/store-1' && options) {
+      store = { ...store, ...options.body };
+      return Promise.resolve(store);
+    }
+    throw new Error(`Rota inesperada: ${path}`);
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><StoresSettingsTab canManage /></QueryClientProvider>);
+
+  const name = 'Enviar lembrete de separação pelo WhatsApp';
+  fireEvent.click(await screen.findByRole('switch', { name, checked: true }));
+  const paused = await screen.findByRole<HTMLButtonElement>('switch', { name, checked: false });
+  expect(screen.getByRole<HTMLInputElement>('spinbutton', { name: 'Lembrete de separação (minutos)' }).value).toBe('10');
+  expect(screen.getByRole('list', { name: 'Destinatários selecionados' }).textContent).toContain('+5511912345678');
+  expect(mocks.apiRequest).toHaveBeenCalledWith('/store-orders/stores/store-1', {
+    method: 'PATCH', body: { separationReminderWhatsAppEnabled: false },
+  });
+
+  await waitFor(() => expect(paused.disabled).toBe(false));
+  fireEvent.click(paused);
+  expect(await screen.findByRole('switch', { name, checked: true })).toBeTruthy();
+  expect(mocks.apiRequest).toHaveBeenCalledWith('/store-orders/stores/store-1', {
+    method: 'PATCH', body: { separationReminderWhatsAppEnabled: true },
+  });
 });

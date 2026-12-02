@@ -142,8 +142,7 @@ membro `USER` da organização pode abrir e usar.
 - **Atenção à ordem dos guards globais:** `APP_GUARD` roda na ordem de registro dos módulos. Um
   módulo que importe `ModulesModule` precisa vir depois de `AuthModule` em `app.module.ts`, senão o
   guard de módulos roda sem contexto de tenant e responde 401.
-- Funcionalidades que atravessam módulos exigem os dois: criar pedido manual envia a mensagem pelo
-  Atendimento e escolhe contato em Contatos.
+- O formulário de pedido manual usa Entregas para gravar o pedido e Contatos para escolher o cliente.
 
 ## Cache e consistência
 

@@ -46,6 +46,22 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('EvolutionClient.markMessagesAsRead', () => {
+  it('posts the keys of received messages to the instance read endpoint', async () => {
+    const { client, fetchMock } = createClient();
+
+    await client.markMessagesAsRead('loja teste', [{ id: 'inbound-1', remoteJid: '987654321@lid' }]);
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://evolution.local/chat/markMessageAsRead/loja%20teste',
+      expect.objectContaining({ method: 'POST' }),
+    );
+    expect(sentBody(fetchMock)).toEqual({
+      readMessages: [{ id: 'inbound-1', remoteJid: '987654321@lid', fromMe: false }],
+    });
+  });
+});
+
 describe('EvolutionClient.sendText link preview', () => {
   it('forces linkPreview false when the global setting is disabled', async () => {
     const { client, fetchMock } = createClient();

@@ -75,6 +75,10 @@ export class UpdateStoreDto {
   separationReminderMinutes?: number | null;
 
   @ValidateIf((_dto: UpdateStoreDto, value: unknown) => value !== undefined)
+  @IsBoolean()
+  separationReminderWhatsAppEnabled?: boolean;
+
+  @ValidateIf((_dto: UpdateStoreDto, value: unknown) => value !== undefined)
   @IsArray()
   @ArrayMaxSize(20)
   @IsString({ each: true })
@@ -147,4 +151,27 @@ export class UpdateDeliveryCardsDto {
   @ArrayUnique()
   @IsEnum(StoreOrderStatus, { each: true })
   statuses!: StoreOrderStatus[];
+}
+
+export const STORE_ORDERS_PAGE_SIZE = 200;
+
+export class ListStoreOrdersDto {
+  @IsOptional()
+  @IsString()
+  storeId?: string;
+
+  @IsOptional()
+  @IsString()
+  search?: string;
+
+  @IsOptional()
+  @IsEnum(StoreOrderStatus)
+  status?: StoreOrderStatus;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(Math.floor(2_147_483_647 / STORE_ORDERS_PAGE_SIZE) + 1)
+  page?: number;
 }

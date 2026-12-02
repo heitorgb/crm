@@ -8,6 +8,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
   Query,
   Req,
   Res,
@@ -25,6 +26,7 @@ import { MessagesService } from './messages.service.js';
 import { RequireModule } from '../modules/require-module.decorator.js';
 import { ConversationAccessGuard } from '../store-access/conversation-access.guard.js';
 import { MODULE_KEYS } from '../modules/modules.constants.js';
+import { ConversationMuteDto } from './dto/conversation-mute.dto.js';
 import {
   CreateConversationDto,
   EditConversationMessageDto,
@@ -58,6 +60,11 @@ export class ConversationsController {
   @Get('unread-count')
   unreadCount() {
     return this.conversations.unreadTotal();
+  }
+
+  @Get('mutes')
+  listMutes() {
+    return this.conversations.listMutes();
   }
 
   @Get(':id')
@@ -115,6 +122,17 @@ export class ConversationsController {
   @HttpCode(200)
   unarchive(@Param('id', ParseUUIDPipe) id: string) {
     return this.conversations.unarchive(id);
+  }
+
+  @Put(':id/mute')
+  mute(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ConversationMuteDto) {
+    return this.conversations.mute(id, dto.duration);
+  }
+
+  @Delete(':id/mute')
+  @HttpCode(204)
+  async unmute(@Param('id', ParseUUIDPipe) id: string): Promise<void> {
+    await this.conversations.unmute(id);
   }
 
   @Post(':id/read')

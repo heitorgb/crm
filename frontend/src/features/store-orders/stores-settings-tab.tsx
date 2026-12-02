@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 import { StoreLogo } from './store-logo';
 import { DeliveryCardsSettings } from './delivery-cards-settings';
 import { ReminderRecipientsPicker } from './reminder-recipients-picker';
@@ -20,6 +21,7 @@ type Store = {
   deliveryConfirmationMode: Mode;
   whatsappInstanceId: string | null;
   separationReminderMinutes: number | null;
+  separationReminderWhatsAppEnabled: boolean;
   separationReminderWhatsAppRecipients: string[];
   active: boolean;
   logoUpdatedAt: string | null;
@@ -145,7 +147,25 @@ export function StoresSettingsTab({ canManage }: { canManage: boolean }) {
                   if (minutes === undefined) { setError('Informe o lembrete em minutos inteiros, entre 5 e 1440, ou deixe vazio para desativar.'); return; }
                   if (minutes !== store.separationReminderMinutes) update.mutate({ id: store.id, data: { separationReminderMinutes: minutes } });
                 }} />
-              <p className="mt-1 text-xs text-muted-foreground">O primeiro aviso conta da aprovação. O WhatsApp repete nesse intervalo enquanto o pedido aguarda separação. Deixe vazio para desativar.</p>
+              <p className="mt-1 text-xs text-muted-foreground">O prazo conta da aprovação do pedido integrado ou da criação do manual. O WhatsApp repete os avisos nesse intervalo enquanto o pedido aguarda separação. Deixe vazio para desativar.</p>
+            </div>
+            <div className="flex items-start justify-between gap-3 sm:col-span-2">
+              <div className="space-y-1">
+                <Label htmlFor={`reminder-whatsapp-${store.id}`}>Enviar lembrete de separação pelo WhatsApp</Label>
+                <p id={`reminder-whatsapp-help-${store.id}`} className="text-xs text-muted-foreground">
+                  {store.separationReminderWhatsAppEnabled
+                    ? 'O envio usa o intervalo e os destinatários configurados nesta loja.'
+                    : 'Envio pelo WhatsApp pausado para esta loja.'}
+                </p>
+              </div>
+              <Switch
+                id={`reminder-whatsapp-${store.id}`}
+                aria-describedby={`reminder-whatsapp-help-${store.id}`}
+                className="mt-0.5"
+                checked={store.separationReminderWhatsAppEnabled}
+                disabled={update.isPending}
+                onCheckedChange={(enabled) => update.mutate({ id: store.id, data: { separationReminderWhatsAppEnabled: enabled } })}
+              />
             </div>
             <ReminderRecipientsPicker
               key={`${store.whatsappInstanceId}:${store.separationReminderWhatsAppRecipients?.join(',')}`}

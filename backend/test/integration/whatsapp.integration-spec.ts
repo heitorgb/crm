@@ -41,6 +41,7 @@ class FakeEvolution {
   readonly sentAudio: { instance: string; number: string; audio: string }[] = [];
   readonly updated: UpdatedMessage[] = [];
   readonly deletedMessages: Array<{ instance: string; id: string; remoteJid: string; fromMe: boolean }> = [];
+  readonly readReceipts: { instance: string; keys: { id: string; remoteJid: string }[] }[] = [];
   readonly created: string[] = [];
   readonly deleted: string[] = [];
   readonly instances = new Map<string, string>();
@@ -165,6 +166,10 @@ class FakeEvolution {
     this.deletedMessages.push({ instance, ...key });
   }
 
+  async markMessagesAsRead(instance: string, keys: { id: string; remoteJid: string }[]) {
+    this.readReceipts.push({ instance, keys });
+  }
+
   async getBase64FromMediaMessage() {
     if (this.mediaError) {
       throw new EvolutionRequestError('media unavailable', this.mediaError.status);
@@ -238,6 +243,7 @@ describe('WhatsApp attendance (integration)', () => {
     evolution.sentAudio.length = 0;
     evolution.updated.length = 0;
     evolution.deletedMessages.length = 0;
+    evolution.readReceipts.length = 0;
     evolution.created.length = 0;
     evolution.deleted.length = 0;
     evolution.instances.clear();
@@ -4407,12 +4413,17 @@ describe('WhatsApp attendance (integration)', () => {
       const target = await prisma.message.findFirstOrThrow({
         where: { tenantId: ownerA.tenantId, externalMessageId: targetId },
       });
-      await app.inject({
+      const read = await app.inject({
         method: 'POST',
         url: `/api/conversations/${conversation.id}/read`,
         headers: authHeaders(ownerA),
         payload: {},
       });
+      expect(read.statusCode).toBe(200);
+      expect(evolution.readReceipts).toEqual([{
+        instance: instanceName,
+        keys: [{ id: targetId, remoteJid: '5511999999999@s.whatsapp.net' }],
+      }]);
       const before = await prisma.conversation.findUniqueOrThrow({
         where: { id: conversation.id },
       });

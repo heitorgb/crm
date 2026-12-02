@@ -351,6 +351,15 @@ export class EvolutionClient {
     );
   }
 
+  async markMessagesAsRead(
+    instanceName: string,
+    keys: { id: string; remoteJid: string }[],
+  ): Promise<void> {
+    await this.request('POST', `/chat/markMessageAsRead/${encodeURIComponent(instanceName)}`, {
+      readMessages: keys.map((key) => ({ ...key, fromMe: false })),
+    });
+  }
+
   async sendMedia(
     instanceName: string,
     input: EvolutionSendMediaInput,

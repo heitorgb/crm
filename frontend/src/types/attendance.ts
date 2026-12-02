@@ -2,6 +2,13 @@ export type WhatsAppInstanceStatus = 'CONNECTED' | 'CONNECTING' | 'DISCONNECTED'
 
 export type ConversationStatus = 'OPEN' | 'CLOSED';
 
+export type ConversationMuteDuration = 'EIGHT_HOURS' | 'ONE_WEEK' | 'ALWAYS';
+
+export interface ConversationMute {
+  conversationId: string;
+  mutedUntil: string | null;
+}
+
 export interface ConversationStore {
   id: string;
   name: string;

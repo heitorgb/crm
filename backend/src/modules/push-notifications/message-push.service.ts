@@ -4,6 +4,7 @@ import { TenantContextService } from '../../common/tenant-context/tenant-context
 import { PrismaService } from '../../infrastructure/prisma/prisma.service.js';
 import { FcmClient, type PushMessage } from '../../infrastructure/push/fcm.client.js';
 import { MODULE_KEYS } from '../modules/modules.constants.js';
+import { activeConversationMuteFilter } from '../conversations/conversation-mute.js';
 import { ModulesService } from '../modules/modules.service.js';
 import { StoreAccessService } from '../store-access/store-access.service.js';
 import {
@@ -106,6 +107,9 @@ export class MessagePushService implements OnModuleInit {
           tenantId: job.tenantId,
           active: true,
           user: { active: true },
+          conversationMutes: {
+            none: { tenantId: job.tenantId, conversationId: conversation.id, ...activeConversationMuteFilter() },
+          },
           AND: [
             this.storeAccess.membersReachingInstance(conversation.whatsappInstanceId),
             this.modules.membersWithModule(MODULE_KEYS.ATTENDANCE),

@@ -144,6 +144,13 @@ describe('MessagePushService', () => {
             tenantId: TENANT_ID,
             active: true,
             user: { active: true },
+            conversationMutes: {
+              none: {
+                tenantId: TENANT_ID,
+                conversationId: CONVERSATION_ID,
+                OR: [{ mutedUntil: null }, { mutedUntil: { gt: expect.any(Date) } }],
+              },
+            },
             AND: [
               {
                 OR: [

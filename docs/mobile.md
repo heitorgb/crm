@@ -45,7 +45,7 @@ Fluxo:
 1. O webhook da Evolution grava uma mensagem `INBOUND` nova (não histórico) e enfileira o job
    `push.message.notify` com `tenantId` e `messageId` (`jobId` por mensagem, sem duplicar).
 2. `MessagePushService` reabre o `TenantContext`, ignora conversas arquivadas/excluídas e envia para
-   todos os dispositivos de memberships **ativas** do tenant (mesmo público do som/badge da web).
+   dispositivos de memberships **ativas** com acesso à conversa e sem silenciamento ativo.
 3. `FcmClient` (`src/infrastructure/push/`) chama a API HTTP v1 do FCM assinando a conta de serviço
    com `node:crypto` (sem `firebase-admin`). Tokens `UNREGISTERED`/`SENDER_ID_MISMATCH` são
    removidos; falhas temporárias são apenas logadas (sem retry, para não duplicar notificações).

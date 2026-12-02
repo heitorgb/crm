@@ -153,12 +153,16 @@ incluir texto da mensagem, telefone ou credenciais.
 
 ## Tela de Entregas
 
-A rota `/entregas` mostra filtros por loja, busca por pedido/cliente, contadores por
-status e os 200 pedidos em andamento mais recentes. Os pedidos entregues ficam fora da lista,
-da busca e dos contadores, com o registro de entrega preservado. Os filtros de loja exibem o logo
-ou as iniciais quando a imagem está indisponível. Os contadores consultam todos os pedidos filtrados.
-A lista tem limite explícito enquanto não houver paginação. Cada etapa em andamento, incluindo
-"Pendente" e "Separando", tem contagem e filtro próprios.
+A rota `/entregas` abre a lista de pedidos em andamento. O ícone de caixa com confirmação
+no cabeçalho mostra a quantidade de entregues e alterna para o histórico, ordenado por data
+de entrega. A busca por pedido ou cliente e o filtro por loja funcionam nas duas listas.
+Os filtros de loja exibem o logo ou as iniciais quando a imagem está indisponível.
+Os contadores abrangem todos os pedidos acessíveis que correspondem à loja e à busca.
+No celular, a lupa ao lado de **Entrega** abre e foca o campo de busca. O botão de fechar
+recolhe o campo e limpa o termo digitado. A partir de `md`, o campo fica sempre visível.
+A lista é paginada em até 200 pedidos por página. Cada card de status filtra a lista antes
+da paginação. A API `GET /api/store-orders` aceita `status` e `page` e retorna os contadores
+por status junto com os dados da página.
 A organização escolhe quais desses cards aparecem em **Configurações → Lojas**.
 Os cards visíveis dividem automaticamente a largura disponível na tela.
 Somente `OWNER` e `ADMIN` alteram a escolha; ela vale para todos os usuários da organização
@@ -166,20 +170,46 @@ e é persistida no CRM. A lista e a busca incluem os pedidos em andamento de tod
 Se o card usado como filtro for ocultado, a tela volta a exibir todos os pedidos em andamento.
 Mudanças são propagadas por realtime, com nova consulta periódica como recuperação.
 A lista é exibida em uma área com rolagem para não aumentar indefinidamente a página.
+No celular, os cards exibem o cliente na primeira linha e a loja, o identificador do pedido
+e os selos na segunda. O endereço aparece em uma linha adicional quando disponível.
 
 Novos pedidos e mudanças de status emitem `store-order.updated` apenas à sala do
 tenant no realtime. A tela invalida sua lista ao receber o evento ou reconectar e
 consulta novamente a cada 30 segundos para recuperar eventos perdidos.
 
+### Movimentação em lote
+
+Em **Entrega**, use **Selecionar pedidos** no cabeçalho e marque os pedidos na lista. No celular,
+a ação aparece como um ícone ao lado da lupa. **Selecionar todos** no celular, ou **Selecionar
+todos da lista** nas demais telas, marca somente os pedidos exibidos pelos filtros atuais.
+Mudanças nos filtros encerram a seleção.
+O campo **Status de destino** oferece as transições permitidas para todos os pedidos marcados.
+No celular, o campo e o botão **Mover** ficam na mesma linha.
+
+**Mover pedidos** chama `PATCH /api/store-orders/:id/status` para cada pedido, com até quatro
+requisições simultâneas. Cada atualização conserva as regras de transição, acesso por loja,
+histórico e os avisos de **Separado** e **Em rota** pelo WhatsApp da loja.
+Uma confirmação flutuante mostra por cinco segundos quantos pedidos foram atualizados, quantos
+avisos foram enviados e quantos pedidos tiveram falhas. O ícone **Ver falhas do último lote**
+no cabeçalho abre os motivos por pedido. Uma falha no aviso preserva a atualização de status.
+Somente as atualizações sem confirmação ficam selecionadas para uma nova tentativa.
+
 ### Lembrete de separação
 
-Em **Configurações → Lojas**, administradores podem definir um prazo de 5 a 1.440 minutos
-desde a aprovação. A verificação a cada minuto marca como **Atrasado** os pedidos ainda
+Em **Configurações → Lojas**, administradores podem definir um prazo de 5 a 1.440 minutos.
+O prazo conta desde a aprovação do pedido integrado ou desde a criação do pedido manual no CRM.
+A verificação a cada minuto marca como **Atrasado** os pedidos ainda
 em **Pendente** ou **Separando** e tenta enviar o push aos aparelhos elegíveis.
 O WhatsApp usa esse mesmo prazo como intervalo entre avisos. Com 5 minutos configurados, por exemplo,
-o primeiro aviso é devido após 5 minutos da aprovação e o próximo após 5 minutos do último envio,
+o primeiro aviso é devido após 5 minutos da aprovação ou criação, conforme a origem do pedido,
+e o próximo após 5 minutos do último envio,
 enquanto o pedido ainda estiver em **Pendente** ou **Separando**. O prazo em branco
 desativa o lembrete para a loja.
+
+Em **Configurações → Lojas**, a opção **Enviar lembrete de separação pelo WhatsApp**
+pausa ou retoma o envio para cada loja. O intervalo, os destinatários e o histórico ficam
+salvos durante a pausa. O selo **Atrasado** e o push do app continuam seguindo o prazo da loja.
+Ao reativar, a próxima verificação considera os pedidos pendentes e o último envio registrado.
 
 Para enviar também pelo WhatsApp, vincule uma instância conectada à loja. Em **Destinatários do lembrete
 por WhatsApp**, abra **Escolher contatos**, busque por nome ou telefone, marque até 20 contatos e clique
@@ -191,11 +221,16 @@ ao validar novas escolhas. Somente administradores com acesso
 ao módulo podem consultar a agenda do lembrete (`GET /api/store-orders/stores/:storeId/reminder-contacts`)
 e editar os destinatários. Destinatários já salvos podem ser removidos mesmo com a instância desconectada.
 Ao trocar o WhatsApp vinculado, selecione os destinatários na agenda da nova instância.
-Por verificação, cada destinatário recebe um resumo dos pedidos atrasados naquela loja cujo envio ainda está pendente,
-com o número, o nome do contato vinculado quando houver e o tempo de espera de até 20 pedidos.
-O tempo aparece em dias, horas e minutos conforme a duração
-(por exemplo, `24 dias, 22 h e 27 min`). O resumo inclui o link para Entregas quando `APP_URL`
-está configurada com a URL pública do frontend. Salvar a lista vazia desativa o envio pelo WhatsApp.
+Por verificação, cada destinatário recebe um resumo de até 20 pedidos atrasados naquela loja
+cujo envio está pendente. A mensagem tem um cabeçalho e um bloco por pedido, separado por uma
+linha em branco. Pedidos integrados exibem o número primeiro, seguido do contato vinculado quando
+houver. Pedidos manuais exibem o nome do cliente primeiro, quando disponível, seguido de
+**Pedido criado manualmente**.
+
+O tempo de espera usa a maior unidade completa: dias a partir de 24 horas, horas a partir de
+60 minutos, minutos a partir de 60 segundos e segundos abaixo disso. Pedidos manuais usam o
+instante da criação. O resumo é enviado em texto, sem o link do CRM e com a prévia de links
+desativada. Salvar a lista vazia desativa o envio pelo WhatsApp.
 
 O envio usa a instância ativa e conectada da própria loja. O último envio aceito pela Evolution é
 gravado por pedido e destinatário. Uma instância desconectada deixa o envio pendente até reconectar.
@@ -209,6 +244,9 @@ A migration `20261130130000_store_order_whatsapp_reminder_delivery` acrescenta o
 destinatário. Na primeira execução após essa atualização, pedidos atrasados ainda em separação entram
 na fila de envio dos destinatários configurados. O histórico anterior do selo não informa se houve
 envio por WhatsApp.
+A migration `20261202120000_store_separation_reminder_whatsapp_enabled` adiciona a opção por loja,
+habilitada por padrão para preservar o envio das lojas já configuradas. A API aceita
+`separationReminderWhatsAppEnabled` como booleano em `PATCH /api/store-orders/stores/:storeId`.
 
 ### Pedido manual e detalhe
 
@@ -216,17 +254,16 @@ Na tela **Entrega**, o botão flutuante de **+** no canto inferior direito abre 
 No celular, ele fica acima da navegação inferior. O menu lateral destaca **Entrega** na
 listagem e **Novo pedido** enquanto o formulário está aberto em `/entregas?novo=1`.
 
-O formulário exige loja, contato do tenant, WhatsApp conectado e texto.
+O formulário exige loja, contato do tenant e texto.
 No celular, o formulário fica dentro da altura visível e rola internamente quando
-necessário, mantendo a ação de envio acessível.
-O CRM inicia ou retoma a conversa com o contato, envia o texto pelo WhatsApp e
-cria um pedido manual com `externalOrderId` gerado no formato `manual:<uuid>` e origem
+necessário, mantendo o botão **Criar pedido** acessível.
+O CRM grava o texto no pedido, sem abrir conversa ou enviar mensagem ao contato durante
+o cadastro. O pedido é criado com `externalOrderId` no formato `manual:<uuid>` e origem
 `CRM_MANUAL` no histórico. Esse registro não representa automaticamente uma venda
 ou movimentação de estoque na loja. Um pedido recebido da loja e um pedido manual
 nunca se confundem pelo identificador externo.
-Se a mensagem for enviada mas o cadastro do pedido falhar, a tela mantém o formulário
-e permite tentar salvar sem reenviar o texto. O cadastro usa `requestId` estável nas
-tentativas para evitar duplicar o pedido se a resposta da API se perder.
+Se o cadastro falhar, a tela mantém os dados preenchidos. Novas tentativas com os mesmos
+dados reutilizam o `requestId` para evitar duplicação se a resposta da API se perder.
 
 O detalhe permite apenas transições previstas no backend e registra o autor pela
 membership ativa. Os botões de transição usam as cores dos status exibidos nos cards.

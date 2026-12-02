@@ -376,6 +376,14 @@ CRM (sem dependências novas). A tela é **full-bleed**: `MainContent` deixa de 
   mensagem é de fato persistida, preservando a idempotência de eventos repetidos), devolvendo a
   conversa à caixa de entrada e emitindo `conversation.updated`. O tempo real usa o evento e a room
   existentes (`tenant:{tenantId}`).
+- **Silenciar notificações**: no menu da lista ou da conversa aberta, escolha **8 horas**,
+  **1 semana** ou **Sempre**. O sino riscado identifica a conversa silenciada. Use **Reativar
+  notificações** no mesmo menu para encerrar a pausa antes do prazo. O silenciamento é pessoal
+  por membership no CRM. Ele pausa o som no navegador e os pushes de mensagens no app, mantendo
+  a conversa e as mensagens não lidas disponíveis. A expiração segue a data salva no servidor.
+  As mudanças são sincronizadas somente entre as sessões do próprio usuário pelo evento
+  `conversation.mute-updated`. A migration `20261202123000_conversation_mutes` cria o registro
+  por conversa e membership.
 - **Excluir conversas**: cada item expõe a ação **Excluir conversa** (em vermelho, separada de
   fixar/arquivar) que abre um diálogo de confirmação informando que a conversa sai da listagem do
   CRM. A exclusão é **lógica**: grava `Conversation.deletedAt` (coluna `deleted_at`; migração
@@ -536,9 +544,16 @@ CRM (sem dependências novas). A tela é **full-bleed**: `MainContent` deixa de 
   `occurred_at > last_read_at` (ou todas as `INBOUND`, quando o marcador é nulo) — não há contador
   denormalizado. Mensagens `OUTBOUND` nunca entram na contagem. Abrir a conversa
   (`/atendimento/conversas?conversation=…`) chama `POST /api/conversations/:id/read`, que avança o
-  marcador até a última mensagem recebida já persistida (idempotente e escopado por tenant); uma
-  mensagem recebida durante/depois da marcação permanece não lida. O total do tenant para o título
-  da aba vem de `GET /api/conversations/unread-count` (soma das mensagens não lidas das conversas
+  marcador até a última mensagem recebida selecionada para leitura (idempotente e escopado por
+  tenant). Com as mensagens carregadas e a aba visível, o CRM enfileira a confirmação das novas
+  mensagens recebidas que têm identificador WhatsApp. A fila usa o JID registrado na mensagem ou
+  o da conversa e chama `POST /chat/markMessageAsRead/{instanceName}` na instância correspondente.
+  A Evolution e o WhatsApp determinam a confirmação exibida ao contato segundo as configurações
+  de privacidade da conta. O BullMQ repete falhas transitórias conforme sua política de tentativas.
+  A Evolution 2.3.7 ignora recibos para JIDs `@lid`. O endpoint da versão 2.4.0-rc2, padrão do
+  Compose, aceita esses endereços.
+  O total do tenant para o título da aba vem de `GET /api/conversations/unread-count` (soma das
+  mensagens não lidas das conversas
   não arquivadas). A atualização propaga por `message.created`/`conversation.updated` na sala
   `tenant:{tenantId}`, então a leitura de um atendente aparece para os demais. O frontend usa o
   servidor como fonte de verdade e o `refetchInterval` como fallback.
@@ -624,6 +639,9 @@ fluxo humano existente.
 | POST   | `/api/conversations/:id/unpin`                   | autenticado      |
 | POST   | `/api/conversations/:id/archive`                 | autenticado      |
 | POST   | `/api/conversations/:id/unarchive`               | autenticado      |
+| GET    | `/api/conversations/mutes`                      | lista os silenciamentos ativos do membro |
+| PUT    | `/api/conversations/:id/mute`                   | silencia com `duration`: `EIGHT_HOURS`, `ONE_WEEK` ou `ALWAYS` |
+| DELETE | `/api/conversations/:id/mute`                   | reativa as notificações do membro |
 | DELETE | `/api/conversations/:id`                         | autenticado      |
 | POST   | `/api/conversations/:id/read`                    | autenticado      |
 | POST   | `/api/conversations/:id/refresh-group`           | autenticado      |

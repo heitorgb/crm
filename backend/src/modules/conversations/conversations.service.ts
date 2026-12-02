@@ -30,6 +30,7 @@ import {
   WhatsAppInstanceNotFoundError,
 } from './conversations.errors.js';
 import { ContactNotFoundError } from '../contacts/contacts.errors.js';
+import { activeConversationMuteFilter, CONVERSATION_MUTE_DURATIONS, type ConversationMuteDuration } from './conversation-mute.js';
 import type {
   CreateConversationDto,
   ListConversationsQueryDto,
@@ -441,36 +442,79 @@ export class ConversationsService {
     await this.realtime.emitToConversationAudience(tenantId, id,'conversation.deleted', { conversationId: id });
   }
 
-  /**
-   * Marks the conversation as read for every authorized user of the tenant.
-   * The read marker advances to the latest inbound message already persisted,
-   * so a message received during the operation is never lost from the counter.
-   * Tenant-scoped and idempotent: repeated calls do not change the state.
-   */
+  async listMutes() {
+    const { tenantId, membershipId } = this.tenantContext.requireContext();
+    const scope = await this.storeAccess.current();
+    return this.prisma.conversationMute.findMany({
+      where: {
+        tenantId, tenantUserId: membershipId,
+        conversation: { tenantId, deletedAt: null, ...this.storeAccess.conversationFilter(scope) },
+        ...activeConversationMuteFilter(),
+      },
+      select: { conversationId: true, mutedUntil: true },
+    });
+  }
+
+  async mute(conversationId: string, duration: ConversationMuteDuration) {
+    const { tenantId, membershipId, userId } = this.tenantContext.requireContext();
+    await this.requireConversation(tenantId, conversationId);
+    const durationMs = CONVERSATION_MUTE_DURATIONS[duration];
+    const mutedUntil = durationMs === null ? null : new Date(Date.now() + durationMs);
+    const key = { tenantId, tenantUserId: membershipId, conversationId };
+    const mute = await this.prisma.conversationMute.upsert({
+      where: { tenantId_tenantUserId_conversationId: key },
+      create: { ...key, mutedUntil },
+      update: { mutedUntil },
+      select: { conversationId: true, mutedUntil: true },
+    });
+    this.realtime.emitToUser(tenantId, userId, 'conversation.mute-updated', { tenantId, conversationId, mute });
+    return mute;
+  }
+
+  async unmute(conversationId: string): Promise<void> {
+    const { tenantId, membershipId, userId } = this.tenantContext.requireContext();
+    await this.requireConversation(tenantId, conversationId);
+    await this.prisma.conversationMute.deleteMany({ where: { tenantId, tenantUserId: membershipId, conversationId } });
+    this.realtime.emitToUser(tenantId, userId, 'conversation.mute-updated', { tenantId, conversationId, mute: null });
+  }
+
   async markAsRead(id: string): Promise<ConversationView> {
-    const { tenantId } = this.tenantContext.requireContext();
+    const { tenantId, userId } = this.tenantContext.requireContext();
     const conversation = await this.prisma.conversation.findFirst({
-      where: { id, tenantId },
-      select: { id: true, lastReadAt: true },
+      where: { id, tenantId, deletedAt: null },
+      select: { lastReadAt: true },
     });
 
     if (!conversation) {
       throw new ConversationNotFoundError();
     }
 
-    const latestInbound = await this.prisma.message.findFirst({
-      where: { tenantId, conversationId: id, direction: MessageDirection.INBOUND },
-      orderBy: { occurredAt: 'desc' },
-      select: { occurredAt: true },
+    const unreadInbound = await this.prisma.message.findMany({
+      where: {
+        tenantId,
+        conversationId: id,
+        direction: MessageDirection.INBOUND,
+        ...(conversation.lastReadAt ? { occurredAt: { gt: conversation.lastReadAt } } : {}),
+        hiddenForUsers: { none: { userId } },
+      },
+      orderBy: { occurredAt: 'asc' },
+      select: { id: true, occurredAt: true, externalMessageId: true },
     });
 
-    const marker = latestInbound?.occurredAt ?? new Date();
-    if (!conversation.lastReadAt || marker > conversation.lastReadAt) {
-      await this.prisma.conversation.update({
-        where: { id },
+    const marker = unreadInbound.at(-1)?.occurredAt;
+    if (marker) {
+      await this.processing.queueReadReceipts(
+        tenantId,
+        id,
+        unreadInbound.flatMap((message) => message.externalMessageId ? [message.id] : []),
+      );
+      const updated = await this.prisma.conversation.updateMany({
+        where: { id, tenantId, deletedAt: null, OR: [{ lastReadAt: null }, { lastReadAt: { lt: marker } }] },
         data: { lastReadAt: marker },
       });
-      await this.realtime.emitToConversationAudience(tenantId, id,'conversation.updated', { conversationId: id });
+      if (updated.count > 0) {
+        await this.realtime.emitToConversationAudience(tenantId, id, 'conversation.updated', { conversationId: id });
+      }
     }
 
     return this.findOne(id);

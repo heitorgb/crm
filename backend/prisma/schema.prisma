@@ -326,6 +326,7 @@ model TenantUser {
   pushDevices             PushDevice[]
   storeAccess             TenantUserStore[]
   moduleAccess            TenantUserModule[]
+  conversationMutes       ConversationMute[]
 
   @@unique([tenantId, id])
   @@unique([tenantId, userId])
@@ -482,6 +483,7 @@ model Store {
   deliveryConfirmationMode DeliveryConfirmationMode @default(AUTOMATIC) @map("delivery_confirmation_mode")
   whatsappInstanceId       String?                  @map("whatsapp_instance_id") @db.Uuid
   separationReminderMinutes Int?                    @map("separation_reminder_minutes")
+  separationReminderWhatsAppEnabled Boolean         @default(true) @map("separation_reminder_whatsapp_enabled")
   separationReminderWhatsAppRecipients String[]    @default([]) @map("separation_reminder_whatsapp_recipients")
   active                   Boolean                  @default(true)
   createdAt                DateTime                 @default(now()) @map("created_at")
@@ -921,13 +923,29 @@ model Conversation {
   commercialContexts LeadCommercialContext[]
   recommendations    LeadRecommendation[]
   followUps          LeadFollowUp[]
+  mutes              ConversationMute[]
 
+  @@unique([tenantId, id])
   @@unique([whatsappInstanceId, externalContactId])
   @@index([tenantId, status])
   @@index([tenantId, lastMessageAt])
   @@index([tenantId, isPinned, lastMessageAt])
   @@index([tenantId, isArchived, isPinned, lastMessageAt])
   @@map("conversations")
+}
+
+model ConversationMute {
+  tenantId       String    @map("tenant_id") @db.Uuid
+  tenantUserId   String    @map("tenant_user_id") @db.Uuid
+  conversationId String    @map("conversation_id") @db.Uuid
+  mutedUntil     DateTime? @map("muted_until")
+
+  tenantUser   TenantUser   @relation(fields: [tenantId, tenantUserId], references: [tenantId, id], onDelete: Cascade)
+  conversation Conversation @relation(fields: [tenantId, conversationId], references: [tenantId, id], onDelete: Cascade)
+
+  @@id([tenantId, tenantUserId, conversationId])
+  @@index([tenantId, conversationId])
+  @@map("conversation_mutes")
 }
 
 model ConversationParticipant {

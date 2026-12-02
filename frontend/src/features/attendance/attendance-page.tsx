@@ -12,6 +12,8 @@ import { useWhatsAppInstances } from '@/features/whatsapp/queries';
 import { ChatPanel } from './chat-panel';
 import { ContactPanel } from './contact-panel';
 import { ConversationList } from './conversation-list';
+import { ConversationMuteDialog } from './conversation-mute-dialog';
+import { useConversationMutes, useSetConversationMute } from './conversation-mutes';
 import { ConversationTagsDialog } from './conversation-tags-dialog';
 import { HistorySyncBanner } from './history-sync-banner';
 import { PhotoSendFlow } from './photo-send-flow';
@@ -72,6 +74,7 @@ export function AttendancePage() {
   const [pendingDelete, setPendingDelete] = useState<Conversation | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [tagConversation, setTagConversation] = useState<Conversation | null>(null);
+  const [muteConversation, setMuteConversation] = useState<Conversation | null>(null);
 
   const selectedId = selectedConversationId;
   const { connected } = useAttendanceRealtime(selectedId);
@@ -104,13 +107,18 @@ export function AttendancePage() {
   const refreshGroup = useRefreshGroup();
   const setPinned = useSetConversationPinned();
   const setArchived = useSetConversationArchived();
+  const { mutes } = useConversationMutes();
+  const setMute = useSetConversationMute();
+  const mutedConversationIds = new Set(mutes?.map((entry) => entry.conversationId));
   const deleteConversation = useDeleteConversation();
   const markConversationRead = useMarkConversationRead();
   const { mutate: markRead } = markConversationRead;
-  const lastMarkedRef = useRef<{ id: string; count: number } | null>(null);
+  const lastMarkedRef = useRef<{ id: string; count: number; lastMessageAt: string | null } | null>(null);
 
   const conversation = conversationQuery.data ?? null;
-  const unreadCount = conversationQuery.data?.unreadCount ?? 0;
+  const unreadCount = conversation?.unreadCount ?? 0;
+  const lastMessageAt = conversation?.lastMessageAt ?? null;
+  const hasLoadedMessages = messagesQuery.isSuccess;
   const visibleMessages = buildTimeline(
     historyQuery.data?.pages,
     messagesQuery.data?.data ?? [],
@@ -159,6 +167,16 @@ export function AttendancePage() {
 
   const handleTogglePin = (conversation: Conversation): void => {
     setPinned.mutate({ id: conversation.id, pinned: !conversation.isPinned });
+  };
+
+  const handleToggleMute = (item: Conversation): void => {
+    if (setMute.isPending) return;
+    setMute.reset();
+    if (mutedConversationIds.has(item.id)) {
+      setMute.mutate({ id: item.id, duration: null });
+    } else {
+      setMuteConversation(item);
+    }
   };
 
   const handleToggleArchive = (conversation: Conversation): void => {
@@ -212,19 +230,36 @@ export function AttendancePage() {
 
   useEffect(() => {
     if (!activeId || unreadCount <= 0) {
+      lastMarkedRef.current = null;
       return;
     }
-    const last = lastMarkedRef.current;
-    if (last && last.id === activeId && last.count === unreadCount) {
+    if (!hasLoadedMessages) {
       return;
     }
-    lastMarkedRef.current = { id: activeId, count: unreadCount };
-    markRead(activeId, {
-      onError: () => {
-        lastMarkedRef.current = null;
-      },
-    });
-  }, [activeId, unreadCount, markRead]);
+
+    const markVisibleConversationRead = (): void => {
+      const last = lastMarkedRef.current;
+      if (
+        document.visibilityState === 'hidden' ||
+        (last?.id === activeId && last.count === unreadCount && last.lastMessageAt === lastMessageAt)
+      ) {
+        return;
+      }
+      const marker = { id: activeId, count: unreadCount, lastMessageAt };
+      lastMarkedRef.current = marker;
+      markRead(activeId, {
+        onError: () => {
+          if (lastMarkedRef.current === marker) {
+            lastMarkedRef.current = null;
+          }
+        },
+      });
+    };
+
+    markVisibleConversationRead();
+    document.addEventListener('visibilitychange', markVisibleConversationRead);
+    return () => document.removeEventListener('visibilitychange', markVisibleConversationRead);
+  }, [activeId, hasLoadedMessages, lastMessageAt, unreadCount, markRead]);
 
   const handleToggleInfo = (): void => {
     if (isDesktop) {
@@ -241,6 +276,10 @@ export function AttendancePage() {
           Reconectando ao servidor…
         </div>
       ) : null}
+
+      {setMute.error && !muteConversation && (
+        <p role="alert" className="bg-danger/10 px-3 py-2 text-sm text-danger">{setMute.error.message}</p>
+      )}
 
       <HistorySyncBanner
         instances={storeId === 'ALL' ? instances : instances.filter((instance) => instance.id === selectedStore?.whatsappInstanceId)}
@@ -286,6 +325,9 @@ export function AttendancePage() {
             onArchivedChange={handleArchivedChange}
             onToggleArchive={handleToggleArchive}
             archivePendingId={setArchived.isPending ? (setArchived.variables?.id ?? null) : null}
+            mutedConversationIds={mutedConversationIds}
+            onToggleMute={handleToggleMute}
+            mutePending={setMute.isPending}
             onDelete={handleDeleteRequest}
             deletePendingId={
               deleteConversation.isPending ? (deleteConversation.variables ?? null) : null
@@ -316,6 +358,9 @@ export function AttendancePage() {
               onLoadOlderMessages={handleLoadOlderMessages}
               onBack={handleDeselect}
               onToggleInfo={handleToggleInfo}
+              muted={mutedConversationIds.has(conversation.id)}
+              onToggleMute={() => handleToggleMute(conversation)}
+              mutePending={setMute.isPending}
               closePending={closeConversation.isPending}
               onClose={() => {
                 if (activeId) void closeConversation.mutateAsync(activeId);
@@ -402,6 +447,17 @@ export function AttendancePage() {
           }}
         />
       ) : null}
+
+      {muteConversation && (
+        <ConversationMuteDialog
+          key={muteConversation.id}
+          name={conversationLabel(muteConversation)}
+          pending={setMute.isPending}
+          error={setMute.error?.message}
+          onCancel={() => { setMute.reset(); setMuteConversation(null); }}
+          onConfirm={(duration) => setMute.mutate({ id: muteConversation.id, duration }, { onSuccess: () => setMuteConversation(null) })}
+        />
+      )}
 
       <ConfirmDialog
         open={Boolean(pendingDelete)}

@@ -10,6 +10,8 @@ import { Link } from 'react-router-dom';
 import {
   ArrowDown,
   ArrowLeft,
+  Bell,
+  BellOff,
   Eye,
   EyeOff,
   Info,
@@ -86,6 +88,9 @@ interface ChatPanelProps {
   onLoadOlderMessages: () => void;
   onBack?: () => void;
   onToggleInfo?: () => void;
+  muted?: boolean;
+  onToggleMute?: () => void;
+  mutePending?: boolean;
   closePending: boolean;
   onClose: () => void;
   reopenPending: boolean;
@@ -107,6 +112,9 @@ export function ChatPanel({
   onLoadOlderMessages,
   onBack,
   onToggleInfo,
+  muted,
+  onToggleMute,
+  mutePending,
   closePending,
   onClose,
   reopenPending,
@@ -489,6 +497,12 @@ export function ChatPanel({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            {onToggleMute && (
+              <DropdownMenuItem onSelect={onToggleMute} disabled={mutePending}>
+                {muted ? <Bell /> : <BellOff />}
+                {muted ? 'Reativar notificações' : 'Silenciar notificações'}
+              </DropdownMenuItem>
+            )}
             {conversation.status === 'CLOSED' ? (
               <DropdownMenuItem onSelect={onReopen} disabled={reopenPending}>
                 <RotateCcw />

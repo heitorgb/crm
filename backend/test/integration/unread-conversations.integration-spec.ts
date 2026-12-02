@@ -17,6 +17,7 @@ interface ConversationListItem {
 }
 
 describe('Unread conversations (integration)', () => {
+  const markMessagesAsRead = vi.fn<(instance: string, keys: { id: string; remoteJid: string }[]) => Promise<void>>();
   let harness: TestApp;
   let prisma: PrismaService;
   let ownerA: SeededTenant;
@@ -24,7 +25,7 @@ describe('Unread conversations (integration)', () => {
   let ownerB: SeededTenant;
 
   beforeAll(async () => {
-    harness = await createTestApp();
+    harness = await createTestApp({ evolution: { configured: true, markMessagesAsRead } });
     prisma = harness.prisma;
   });
 
@@ -33,6 +34,7 @@ describe('Unread conversations (integration)', () => {
   });
 
   beforeEach(async () => {
+    markMessagesAsRead.mockReset().mockResolvedValue(undefined);
     ownerA = await seedTenant(harness.app, prisma, { name: 'Unread Owner A', role: 'OWNER' });
     memberA = await seedMember(harness.app, prisma, ownerA.tenantId, {
       name: 'Unread Member A',
@@ -85,6 +87,8 @@ describe('Unread conversations (integration)', () => {
     conversationId: string;
     direction: 'INBOUND' | 'OUTBOUND';
     occurredAt?: Date;
+    externalMessageId?: string;
+    remoteJid?: string;
   }): Promise<string> {
     const message = await prisma.message.create({
       data: {
@@ -95,6 +99,8 @@ describe('Unread conversations (integration)', () => {
         content: 'oi',
         status: input.direction === 'INBOUND' ? 'RECEIVED' : 'SENT',
         occurredAt: input.occurredAt ?? new Date(),
+        externalMessageId: input.externalMessageId,
+        ...(input.remoteJid ? { metadata: { remoteJid: input.remoteJid } } : {}),
       },
       select: { id: true },
     });
@@ -210,6 +216,57 @@ describe('Unread conversations (integration)', () => {
 
     const stored = await prisma.conversation.findUniqueOrThrow({ where: { id: conversationId } });
     expect(stored.lastReadAt?.toISOString()).toBe(firstMarker);
+  });
+
+  it('sends receipts for newly read inbound WhatsApp messages on the conversation instance', async () => {
+    const instanceId = await seedInstance(ownerA);
+    const instance = await prisma.whatsAppInstance.findUniqueOrThrow({ where: { id: instanceId } });
+    const jid = '5511900000010@s.whatsapp.net';
+    const lid = '123456789@lid';
+    const lastReadAt = new Date('2026-01-01T12:00:00Z');
+    const conversationId = await createConversation(ownerA, instanceId, jid, { lastReadAt });
+    const message = { tenantId: ownerA.tenantId, conversationId };
+    const occurredAt = new Date('2026-01-01T12:00:01Z');
+
+    await createMessage({ ...message, direction: 'INBOUND', occurredAt: lastReadAt, externalMessageId: 'old' });
+    await createMessage({ ...message, direction: 'INBOUND', occurredAt, externalMessageId: 'new', remoteJid: lid });
+    await createMessage({ ...message, direction: 'INBOUND', occurredAt, externalMessageId: 'fallback' });
+    await createMessage({ ...message, direction: 'INBOUND', occurredAt });
+    await createMessage({ ...message, direction: 'OUTBOUND', occurredAt, externalMessageId: 'sent' });
+
+    expect((await markRead(ownerB, conversationId)).statusCode).toBe(404);
+    expect(markMessagesAsRead).not.toHaveBeenCalled();
+
+    const response = await markRead(ownerA, conversationId);
+    expect(response.statusCode).toBe(200);
+    expect(response.json().unreadCount).toBe(0);
+    expect(markMessagesAsRead).toHaveBeenCalledWith(instance.instanceName, expect.arrayContaining([
+      { id: 'new', remoteJid: lid },
+      { id: 'fallback', remoteJid: jid },
+    ]));
+    expect(markMessagesAsRead.mock.calls[0]?.[1]).toHaveLength(2);
+
+    expect((await markRead(ownerA, conversationId)).statusCode).toBe(200);
+    expect(markMessagesAsRead).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an inbound message arriving during receipt processing for the next read', async () => {
+    const instanceId = await seedInstance(ownerA);
+    const jid = '5511900000011@s.whatsapp.net';
+    const conversationId = await createConversation(ownerA, instanceId, jid);
+    const message = { tenantId: ownerA.tenantId, conversationId, direction: 'INBOUND' as const };
+    await createMessage({ ...message, occurredAt: new Date('2026-01-01T12:00:00Z'), externalMessageId: 'first' });
+    markMessagesAsRead.mockImplementationOnce(async () => {
+      await createMessage({ ...message, occurredAt: new Date('2026-01-01T12:00:01Z'), externalMessageId: 'next' });
+    });
+
+    const response = await markRead(ownerA, conversationId);
+    expect(response.statusCode).toBe(200);
+    expect(response.json().unreadCount).toBe(1);
+    expect(markMessagesAsRead.mock.calls[0]?.[1]).toEqual([{ id: 'first', remoteJid: jid }]);
+
+    expect((await markRead(ownerA, conversationId)).json().unreadCount).toBe(0);
+    expect(markMessagesAsRead.mock.calls[1]?.[1]).toEqual([{ id: 'next', remoteJid: jid }]);
   });
 
   it('does not count outbound messages', async () => {

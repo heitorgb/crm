@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { ConversationStatus, MessageStatus, MessageType, Prisma } from '@prisma/client';
+import { ConversationStatus, MessageDirection, MessageStatus, MessageType, Prisma } from '@prisma/client';
 import { hasHttpUrl, type LinkPreviewMetadata } from '../../common/link-preview/link-preview.js';
 import { pickDestination, type DestinationInput } from '../../common/whatsapp/destination.js';
 import type { TenantContext } from '../../common/tenant-context/tenant-context.types.js';
@@ -156,7 +156,53 @@ export class ConversationProcessingService implements OnModuleInit {
 
   onModuleInit(): void {
     this.queue.registerProcessor(JOB_NAMES.WHATSAPP_SEND, (payload) => this.retrySend(payload));
+    this.queue.registerProcessor(JOB_NAMES.WHATSAPP_READ, (payload) => this.sendReadReceipts(payload));
     this.queue.registerProcessor(JOB_NAMES.MEDIA_PROCESS, (payload) => this.processMedia(payload));
+  }
+
+  async queueReadReceipts(tenantId: string, conversationId: string, messageIds: string[]): Promise<void> {
+    if (this.evolution.configured && messageIds.length > 0) {
+      await this.queue.enqueue(JOB_NAMES.WHATSAPP_READ, { tenantId, conversationId, messageIds });
+    }
+  }
+
+  private async sendReadReceipts(payload: JobPayload): Promise<void> {
+    const tenantId = asString(payload.tenantId);
+    const conversationId = asString(payload.conversationId);
+    const messageIds: unknown[] = Array.isArray(payload.messageIds) ? payload.messageIds : [];
+    if (!tenantId || !conversationId || messageIds.length === 0) {
+      return;
+    }
+
+    await this.runAsTenant(tenantId, async () => {
+      const conversation = await this.prisma.conversation.findFirst({
+        where: { id: conversationId, tenantId, deletedAt: null, instance: { tenantId, active: true } },
+        select: {
+          externalContactId: true,
+          instance: { select: { instanceName: true } },
+          messages: {
+            where: {
+              tenantId,
+              direction: MessageDirection.INBOUND,
+              id: { in: messageIds.filter((id): id is string => typeof id === 'string') },
+            },
+            select: { externalMessageId: true, metadata: true },
+          },
+        },
+      });
+      if (!conversation) {
+        return;
+      }
+
+      const keys = conversation.messages.flatMap(({ externalMessageId, metadata }) => {
+        const messageJid = isRecord(metadata) ? asString(metadata.remoteJid) : null;
+        const remoteJid = messageJid ?? conversation.externalContactId;
+        return externalMessageId && remoteJid ? [{ id: externalMessageId, remoteJid }] : [];
+      });
+      if (keys.length > 0) {
+        await this.evolution.markMessagesAsRead(conversation.instance.instanceName, keys);
+      }
+    });
   }
 
   /** Delivers a text message written by an agent in the chat. */

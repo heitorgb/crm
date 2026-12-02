@@ -6,7 +6,7 @@ import { RateLimitGuard } from '../../common/http/rate-limit/rate-limit.guard.js
 import { Public, Roles } from '../auth/decorators/auth.decorators.js';
 import { MODULE_KEYS } from '../modules/modules.constants.js';
 import { RequireModule } from '../modules/require-module.decorator.js';
-import { ApprovedOrderDto, CreateManualOrderDto, CreateStoreDto, UpdateDeliveryCardsDto, UpdateOrderContactDto, UpdateOrderStatusDto, UpdateStoreDto } from './store-orders.dto.js';
+import { ApprovedOrderDto, CreateManualOrderDto, CreateStoreDto, ListStoreOrdersDto, UpdateDeliveryCardsDto, UpdateOrderContactDto, UpdateOrderStatusDto, UpdateStoreDto } from './store-orders.dto.js';
 import { StoreOrdersService } from './store-orders.service.js';
 
 @Controller('store-orders')
@@ -108,11 +108,8 @@ export class StoreOrdersController {
 
   @RequireModule(MODULE_KEYS.DELIVERIES)
   @Get()
-  listOrders(
-    @Query('storeId') storeId?: string,
-    @Query('search') search?: string,
-  ) {
-    return this.orders.listOrders(storeId, search);
+  listOrders(@Query() query: ListStoreOrdersDto) {
+    return this.orders.listOrders(query);
   }
 
   @RequireModule(MODULE_KEYS.DELIVERIES)

@@ -14,9 +14,9 @@ Cada loja opera seu próprio sistema de pedidos e banco de dados. O pedido nasce
 itens, valores, estoque e aprovação comercial continuam sob responsabilidade dela. O CRM
 centraliza o andamento operacional após a aprovação. Não há acesso direto entre bancos.
 
-Quando o sistema da loja aprova um pedido, ele deverá comunicar o fato ao CRM. O CRM cria
-ou atualiza um `StoreOrder` identificado por `(storeId, externalOrderId)` e inicia seu status
-em `PENDENTE_SEPARACAO`. Repetir o mesmo evento não pode criar outro pedido. Pedido ainda
+Quando o sistema da loja aprova um pedido, ele comunica o fato ao CRM. O CRM cria
+um `StoreOrder` em `SEPARANDO`, identificado por `(storeId, externalOrderId)`.
+Repetir o mesmo evento não cria outro pedido nem altera seu status. Pedido ainda
 pendente de aprovação na loja não aparece no fluxo operacional do CRM.
 
 O usuário movimentará o pedido no CRM. Cada mudança confirmada será registrada em
@@ -40,7 +40,8 @@ uma movimentação já confirmada no CRM.
 
 ## Status operacional
 
-`PENDENTE_SEPARACAO → SEPARANDO → SEPARADO → EM_ROTA → ENTREGUE` é o caminho normal.
+`SEPARANDO → SEPARADO → EM_ROTA → ENTREGUE` é o caminho normal de um pedido aprovado.
+Um pedido em `PENDENTE_SEPARACAO` pode seguir para `SEPARANDO`.
 `OBSERVACAO` representa uma interrupção que exige revisão humana; a saída e a retomada
 deverão ser definidas junto das regras de transição, antes de expor a ação na interface.
 `PENDENTE` e `APROVADO` continuam sendo estados comerciais do sistema da loja.
@@ -83,7 +84,7 @@ Content-Type: application/json
 
 O `storeId` e a credencial identificam a loja e seu tenant. O payload não escolhe o
 tenant e não aceita campos extras. A resposta traz `id`, `status` e `created`. A
-primeira chamada cria o pedido em `PENDENTE_SEPARACAO` e grava a entrada no histórico;
+primeira chamada cria o pedido em `SEPARANDO` e grava a entrada no histórico;
 reenvios com o mesmo `externalOrderId` retornam o pedido existente sem reabrir o
 status nem criar outro histórico. Um reenvio pode preencher itens ausentes em pedidos
 recebidos antes desta atualização, mas não altera itens já gravados. Correções posteriores

@@ -52,16 +52,23 @@ describe('Store order approval (integration)', () => {
     });
   }
 
-  it('creates one pending-separation order and one history entry on repeated approval', async () => {
+  it('starts an approved order in SEPARANDO and records the initial status once', async () => {
     const emitted = vi.spyOn(realtime, 'emitToTenant');
     const store = await createStore(ownerA);
     const first = await approve(store.id, store.secret);
     const replay = await approve(store.id, store.secret);
     expect(first.statusCode).toBe(200);
-    expect(first.json()).toMatchObject({ created: true, status: 'PENDENTE_SEPARACAO' });
-    expect(replay.json()).toMatchObject({ id: first.json().id, created: false });
+    expect(first.json()).toMatchObject({ created: true, status: 'SEPARANDO' });
+    expect(replay.json()).toMatchObject({ id: first.json().id, created: false, status: 'SEPARANDO' });
     expect(await prisma.storeOrder.count({ where: { tenantId: ownerA.tenantId } })).toBe(1);
-    expect(await prisma.storeOrderStatusChange.count({ where: { tenantId: ownerA.tenantId } })).toBe(1);
+    expect(await prisma.storeOrderStatusChange.findMany({ where: { tenantId: ownerA.tenantId } })).toEqual([
+      expect.objectContaining({
+        orderId: first.json().id,
+        previousStatus: null,
+        status: 'SEPARANDO',
+        origin: 'STORE_APPROVAL',
+      }),
+    ]);
     expect(emitted).toHaveBeenCalledExactlyOnceWith(ownerA.tenantId, 'store-order.updated', { orderId: first.json().id });
     emitted.mockRestore();
   });
@@ -76,7 +83,7 @@ describe('Store order approval (integration)', () => {
       payload: { externalOrderId: 'items-123', approvedAt: '2026-11-05T12:00:00.000Z', items, totalAmount: '51.0000' },
     });
     expect(replay.statusCode).toBe(200);
-    expect(replay.json()).toMatchObject({ id: orderId, created: false, status: 'PENDENTE_SEPARACAO' });
+    expect(replay.json()).toMatchObject({ id: orderId, created: false, status: 'SEPARANDO' });
     const detail = await app.inject({ method: 'GET', url: `/api/store-orders/${orderId}`, headers: authHeaders(ownerA) });
     expect(detail.statusCode).toBe(200);
     expect(detail.json()).toMatchObject({ items, totalAmount: '51', storeId: store.id });
@@ -102,7 +109,7 @@ describe('Store order approval (integration)', () => {
     expect(await prisma.storeOrder.count({ where: { tenantId: { in: [ownerA.tenantId, ownerB.tenantId] } } })).toBe(0);
   });
 
-  it.each(['PENDENTE_SEPARACAO', 'SEPARADO', 'EM_ROTA'] as const)(
+  it.each(['SEPARANDO', 'SEPARADO', 'EM_ROTA'] as const)(
     'links a contact in %s and notifies only the current eligible status once', async (status) => {
       const processing = app.get(ConversationProcessingService);
       const send = vi.spyOn(processing, 'sendStoredTextToConversation').mockResolvedValue({
@@ -116,8 +123,8 @@ describe('Store order approval (integration)', () => {
         await prisma.store.update({ where: { id: store.id }, data: { whatsappInstanceId: instance.id } });
         const approved = await approve(store.id, store.secret);
         const id = approved.json().id as string;
-        if (status !== 'PENDENTE_SEPARACAO') {
-          for (const next of ['SEPARANDO', 'SEPARADO', ...(status === 'EM_ROTA' ? ['EM_ROTA'] : [])]) {
+        if (status !== 'SEPARANDO') {
+          for (const next of ['SEPARADO', ...(status === 'EM_ROTA' ? ['EM_ROTA'] : [])]) {
             expect((await app.inject({ method: 'PATCH', url: `/api/store-orders/${id}/status`,
               headers: authHeaders(ownerA), payload: { status: next } })).statusCode).toBe(200);
           }
@@ -134,9 +141,9 @@ describe('Store order approval (integration)', () => {
         const response = await link(ownerA, contact.id);
         expect(response.statusCode).toBe(200);
         expect(response.json()).toMatchObject({ contactId: contact.id, status,
-          contactNotification: { status: status === 'PENDENTE_SEPARACAO' ? 'SKIPPED' : 'SENT' } });
+          contactNotification: { status: status === 'SEPARANDO' ? 'SKIPPED' : 'SENT' } });
         expect((await link(ownerA, contact.id)).json().contactNotification.status).toBe('SKIPPED');
-        if (status === 'PENDENTE_SEPARACAO') expect(send).not.toHaveBeenCalled();
+        if (status === 'SEPARANDO') expect(send).not.toHaveBeenCalled();
         else {
           expect(send).toHaveBeenCalledOnce();
           expect(send).toHaveBeenCalledWith(expect.objectContaining({
@@ -179,7 +186,6 @@ describe('Store order approval (integration)', () => {
       expect(linked.json().contactNotification.status).toBe('SKIPPED');
       const move = (status: string) => app.inject({ method: 'PATCH', url: `/api/store-orders/${id}/status`,
         headers: authHeaders(ownerA), payload: { status } });
-      expect((await move('SEPARANDO')).json().statusNotification.status).toBe('SKIPPED');
       for (const status of ['SEPARADO', 'EM_ROTA']) {
         const moved = await move(status);
         expect(moved.statusCode).toBe(200);
@@ -360,7 +366,7 @@ describe('Store order approval (integration)', () => {
     const store = await createStore(ownerA);
     const approved = await approve(store.id, store.secret);
     const orderId = approved.json().id as string;
-    for (const status of ['SEPARANDO', 'SEPARADO', 'EM_ROTA']) {
+    for (const status of ['SEPARADO', 'EM_ROTA']) {
       const moved = await app.inject({ method: 'PATCH', url: `/api/store-orders/${orderId}/status`,
         headers: authHeaders(ownerA), payload: { status } });
       expect(moved.statusCode).toBe(200);
@@ -383,11 +389,13 @@ describe('Store order approval (integration)', () => {
     expect(history).toHaveLength(1);
     expect(history[0]).toMatchObject({ previousStatus: 'EM_ROTA', status: 'ENTREGUE', actorMembershipId: null });
 
-    const pending = await approve(store.id, store.secret, '124');
+    const nextOrder = await approve(store.id, store.secret, '124');
     const list = await app.inject({ method: 'GET', url: `/api/store-orders?storeId=${store.id}&search=12`, headers: authHeaders(ownerA) });
     expect(list.statusCode).toBe(200);
-    expect(list.json().data.map((order: { id: string }) => order.id)).toEqual([pending.json().id]);
-    expect(list.json().counts).toEqual({ PENDENTE_SEPARACAO: 1, ENTREGUE: 1 });
+    expect(list.json().data.map((order: { id: string }) => order.id)).toEqual([nextOrder.json().id]);
+    expect(list.json().counts).toEqual({ SEPARANDO: 1, ENTREGUE: 1 });
+    const replay = await approve(store.id, store.secret);
+    expect(replay.json()).toMatchObject({ id: orderId, status: 'ENTREGUE', created: false });
     const detail = await app.inject({ method: 'GET', url: `/api/store-orders/${orderId}`, headers: authHeaders(ownerA) });
     expect(detail.json()).toMatchObject({ status: 'ENTREGUE' });
   });
@@ -449,7 +457,7 @@ describe('Store order approval (integration)', () => {
     const manualId = first.json().id as string;
     await app.inject({ method: 'PATCH', url: `/api/store-orders/stores/${store.id}`,
       headers: authHeaders(ownerA), payload: { deliveryConfirmationMode: 'MANUAL' } });
-    for (const status of ['SEPARANDO', 'SEPARADO', 'EM_ROTA']) {
+    for (const status of ['SEPARADO', 'EM_ROTA']) {
       expect((await app.inject({ method: 'PATCH', url: `/api/store-orders/${manualId}/status`,
         headers: authHeaders(ownerA), payload: { status } })).statusCode).toBe(200);
     }
@@ -460,7 +468,7 @@ describe('Store order approval (integration)', () => {
       headers: authHeaders(ownerA), payload: { deliveryConfirmationMode: 'AUTOMATIC' } });
     const second = await approve(store.id, store.secret, 'interrupted');
     const interruptedId = second.json().id as string;
-    for (const status of ['SEPARANDO', 'SEPARADO', 'EM_ROTA', 'OBSERVACAO']) {
+    for (const status of ['SEPARADO', 'EM_ROTA', 'OBSERVACAO']) {
       expect((await app.inject({ method: 'PATCH', url: `/api/store-orders/${interruptedId}/status`,
         headers: authHeaders(ownerA), payload: { status } })).statusCode).toBe(200);
     }
@@ -474,7 +482,7 @@ describe('Store order approval (integration)', () => {
     const store = await createStore(ownerA);
     const approved = await approve(store.id, store.secret);
     const orderId = approved.json().id as string;
-    for (const status of ['SEPARANDO', 'SEPARADO', 'EM_ROTA']) {
+    for (const status of ['SEPARADO', 'EM_ROTA']) {
       expect((await app.inject({ method: 'PATCH', url: `/api/store-orders/${orderId}/status`,
         headers: authHeaders(ownerA), payload: { status } })).statusCode).toBe(200);
     }
@@ -493,26 +501,25 @@ describe('Store order approval (integration)', () => {
     const store = await createStore(ownerA);
     expect((await app.inject({ method: 'PATCH', url: `/api/store-orders/stores/${store.id}`,
       headers: authHeaders(ownerA), payload: { separationReminderMinutes: 30 } })).statusCode).toBe(200);
-    const pendingId = (await approve(store.id, store.secret, 'late-1')).json().id as string;
+    const separatingId = (await approve(store.id, store.secret, 'late-1')).json().id as string;
     const separatedId = (await approve(store.id, store.secret, 'late-2')).json().id as string;
-    for (const status of ['SEPARANDO', 'SEPARADO']) {
-      await app.inject({ method: 'PATCH', url: `/api/store-orders/${separatedId}/status`, headers: authHeaders(ownerA), payload: { status } });
-    }
+    expect((await app.inject({ method: 'PATCH', url: `/api/store-orders/${separatedId}/status`,
+      headers: authHeaders(ownerA), payload: { status: 'SEPARADO' } })).statusCode).toBe(200);
     const otherStore = await createStore(ownerB);
     const otherId = (await approve(otherStore.id, otherStore.secret, 'late-3')).json().id as string;
     const approvedAt = new Date('2026-11-05T12:00:00.000Z').getTime();
 
     await deliveryScheduler.scan(new Date(approvedAt + 29 * 60_000));
-    expect((await prisma.storeOrder.findUniqueOrThrow({ where: { id: pendingId } })).separationReminderSentAt).toBeNull();
+    expect((await prisma.storeOrder.findUniqueOrThrow({ where: { id: separatingId } })).separationReminderSentAt).toBeNull();
 
     const emitted = vi.spyOn(realtime, 'emitToTenant');
     const late = new Date(approvedAt + 31 * 60_000);
     await deliveryScheduler.scan(late);
     await deliveryScheduler.scan(new Date(approvedAt + 60 * 60_000));
-    expect((await prisma.storeOrder.findUniqueOrThrow({ where: { id: pendingId } })).separationReminderSentAt).toEqual(late);
+    expect((await prisma.storeOrder.findUniqueOrThrow({ where: { id: separatingId } })).separationReminderSentAt).toEqual(late);
     expect((await prisma.storeOrder.findUniqueOrThrow({ where: { id: separatedId } })).separationReminderSentAt).toBeNull();
     expect((await prisma.storeOrder.findUniqueOrThrow({ where: { id: otherId } })).separationReminderSentAt).toBeNull();
-    expect(emitted).toHaveBeenCalledExactlyOnceWith(ownerA.tenantId, 'store-order.updated', { orderId: pendingId });
+    expect(emitted).toHaveBeenCalledExactlyOnceWith(ownerA.tenantId, 'store-order.updated', { orderId: separatingId });
     emitted.mockRestore();
   });
 
@@ -580,8 +587,6 @@ describe('Store order approval (integration)', () => {
       const customer = await prisma.contact.create({ data: { tenantId: ownerA.tenantId, name: 'Mariana Costa' } });
       expect((await app.inject({ method: 'PATCH', url: `/api/store-orders/${separating.json().id}/contact`,
         headers: authHeaders(ownerA), payload: { contactId: customer.id } })).statusCode).toBe(200);
-      expect((await app.inject({ method: 'PATCH', url: `/api/store-orders/${separating.json().id}/status`,
-        headers: authHeaders(ownerA), payload: { status: 'SEPARANDO' } })).statusCode).toBe(200);
 
       await deliveryScheduler.scan(new Date('2026-11-05T12:29:00.000Z'));
       expect(send).not.toHaveBeenCalled();
@@ -630,10 +635,8 @@ describe('Store order approval (integration)', () => {
       await deliveryScheduler.scan(new Date('2026-11-05T13:00:00.000Z'));
       expect(send).toHaveBeenCalledTimes(3);
 
-      for (const status of ['SEPARANDO', 'SEPARADO']) {
-        expect((await app.inject({ method: 'PATCH', url: `/api/store-orders/${pending.json().id}/status`,
-          headers: authHeaders(ownerA), payload: { status } })).statusCode).toBe(200);
-      }
+      expect((await app.inject({ method: 'PATCH', url: `/api/store-orders/${pending.json().id}/status`,
+        headers: authHeaders(ownerA), payload: { status: 'SEPARADO' } })).statusCode).toBe(200);
       const nextReminderAt = new Date('2026-11-05T13:03:00.000Z');
       await Promise.all([deliveryScheduler.scan(nextReminderAt), deliveryScheduler.scan(nextReminderAt)]);
       expect(send).toHaveBeenCalledTimes(4);

@@ -550,6 +550,7 @@ export class StoreOrdersService {
             tenantId: store.tenantId,
             storeId: store.id,
             externalOrderId,
+            status: 'SEPARANDO',
             approvedAt,
             customerName: dto.customerName?.trim() || null,
             orderText: dto.orderText?.trim() || null,
@@ -564,7 +565,7 @@ export class StoreOrdersService {
           data: {
             tenantId: store.tenantId,
             orderId: created.id,
-            status: 'PENDENTE_SEPARACAO',
+            status: created.status,
             origin: 'STORE_APPROVAL',
           },
         });

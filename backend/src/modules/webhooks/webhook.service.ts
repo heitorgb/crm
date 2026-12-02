@@ -24,6 +24,8 @@ import {
   type LinkPreviewMetadata,
 } from '../../common/link-preview/link-preview.js';
 import { isGroupJid, lidFromJid, phoneFromJid } from '../../common/whatsapp/jid.js';
+import { isViewOnceMessageType, unwrapViewOnce } from '../../common/whatsapp/message-envelope.js';
+import { PIX_MESSAGE_CONTENT, readPixKey } from '../../common/whatsapp/pix-message.js';
 import type { Env } from '../../config/env.validation.js';
 import { PrismaService } from '../../infrastructure/prisma/prisma.service.js';
 import { JOB_NAMES, JOB_QUEUE, type JobQueue } from '../../infrastructure/queue/job-queue.types.js';
@@ -704,7 +706,8 @@ export class WebhookService implements OnModuleInit {
     const rawMessage = data.message;
     const incomingType = readString(data.messageType);
     const { message, viewOnce } = unwrapViewOnce(rawMessage);
-    const isViewOnce = viewOnce || isViewOnceMessageType(incomingType);
+    const pixKey = readPixKey(message);
+    const isViewOnce = !pixKey && (viewOnce || isViewOnceMessageType(incomingType));
 
     // Evolution/Baileys report an edit as `messages.upsert` (protocolMessage or an
     // `editedMessage` wrapper, possibly inside a container) when its own edit
@@ -790,8 +793,8 @@ export class WebhookService implements OnModuleInit {
       await this.ensureGroupMetadata(conversation, instance, remoteJid);
     }
 
-    const content = extractText(message);
-    const type = detectType(message);
+    const content = pixKey ? PIX_MESSAGE_CONTENT : extractText(message);
+    const type = pixKey ? MessageType.PIX : detectType(message);
     const audioDurationSeconds = type === MessageType.AUDIO ? readAudioDuration(message) : null;
     const linkPreview = extractWhatsAppLinkPreview(message);
     const externalMessageId = readString(key?.id);
@@ -829,6 +832,7 @@ export class WebhookService implements OnModuleInit {
         ...(isViewOnce ? { viewOnce: true } : {}),
         ...(quoted ? { quoted } : {}),
         ...(contacts ? { contacts } : {}),
+        ...(pixKey ? { pixKey } : {}),
         ...(linkPreview ? { linkPreview } : {}),
         ...(audioDurationSeconds !== null ? { audioDurationSeconds } : {}),
         instanceName: instance.instanceName,
@@ -2313,62 +2317,6 @@ export function readInstanceName(payload: Record<string, unknown>): string | nul
   return data ? readString(data.instance) : null;
 }
 
-const VIEW_ONCE_KEYS = ['viewOnceMessage', 'viewOnceMessageV2', 'viewOnceMessageV2Extension'];
-const MESSAGE_CONTAINER_KEYS = [
-  'ephemeralMessage',
-  'deviceSentMessage',
-  'documentWithCaptionMessage',
-];
-
-/** Evolution reports the wire message type; it is a reliable view-once hint. */
-function isViewOnceMessageType(messageType: string | null): boolean {
-  return messageType !== null && VIEW_ONCE_KEYS.includes(messageType);
-}
-
-/**
- * Unwraps view-once and other container envelopes (ephemeral, device-sent,
- * document-with-caption) so the inner type and caption are preserved. The
- * view-once flag is returned whenever a view-once wrapper is present, even if
- * the inner content is absent from the event (WhatsApp withholds it).
- */
-function unwrapViewOnce(value: unknown): { message: unknown; viewOnce: boolean } {
-  let current: unknown = value;
-  let viewOnce = false;
-  const maxDepth = VIEW_ONCE_KEYS.length + MESSAGE_CONTAINER_KEYS.length;
-
-  for (let depth = 0; depth < maxDepth; depth += 1) {
-    if (!isRecord(current)) {
-      break;
-    }
-    const record = current;
-
-    const viewOnceKey = VIEW_ONCE_KEYS.find((key) => key in record);
-    if (viewOnceKey) {
-      viewOnce = true;
-      const wrapper = record[viewOnceKey];
-      if (isRecord(wrapper) && isRecord(wrapper.message)) {
-        current = wrapper.message;
-        continue;
-      }
-      break;
-    }
-
-    const containerKey = MESSAGE_CONTAINER_KEYS.find((key) => {
-      const wrapper = record[key];
-      return isRecord(wrapper) && isRecord(wrapper.message);
-    });
-    if (containerKey) {
-      const wrapper = record[containerKey];
-      current = isRecord(wrapper) ? wrapper.message : current;
-      continue;
-    }
-
-    break;
-  }
-
-  return { message: current, viewOnce };
-}
-
 const HD_VIDEO_DUAL_UPLOAD = 5;
 
 function isAssociatedHdVideoUpload(message: unknown): boolean {
@@ -2532,6 +2480,7 @@ const REDACTED_KEYS = new Set([
   'pairingcode',
   'pairing_code',
   'historysyncnotification',
+  'buttonparamsjson',
 ]);
 
 /**

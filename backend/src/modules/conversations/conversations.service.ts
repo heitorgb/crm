@@ -669,7 +669,7 @@ export class ConversationsService {
     if (!source) throw new MessageNotFoundError();
     const metadata = typeof source.metadata === 'object' && source.metadata !== null && !Array.isArray(source.metadata)
       ? source.metadata : {};
-    if (metadata.viewOnce === true || metadata.deletedForEveryone === true) {
+    if (source.type === MessageType.PIX || metadata.viewOnce === true || metadata.deletedForEveryone === true) {
       throw new AppException('MESSAGE_NOT_FORWARDABLE', 'Esta mensagem não pode ser encaminhada.', 400);
     }
     const targets = [...new Set(conversationIds)];

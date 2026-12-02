@@ -3,6 +3,7 @@ import {
   CircleDashed,
   FileText,
   Image as ImageIcon,
+  KeyRound,
   MapPin,
   Mic,
   Pencil,
@@ -38,6 +39,7 @@ import { DeliveryTicks } from './delivery-ticks';
 import { ExpandableText } from './expandable-text';
 import { MessageLinkPreview } from './link-preview-card';
 import { MessageContact } from './message-contact';
+import { MessagePix } from './message-pix';
 import { isMediaMessage, isViewOnceMessage } from './media-message-utils';
 import { MessageMedia } from './message-media';
 import { SenderAvatar } from './sender-avatar';
@@ -88,7 +90,7 @@ export function MessageBubble({
   const contacts = message.type === 'CONTACT' ? readMessageContacts(message.metadata) : [];
   const deleted = message.metadata?.deletedForEveryone === true;
   const editable = canEditMessage(message) && !deleted;
-  const forwardable = !deleted && !isViewOnce;
+  const forwardable = !deleted && !isViewOnce && message.type !== 'PIX';
   const deletableForEveryone = isOutbound && !deleted && !!message.externalMessageId &&
     message.status !== 'FAILED' && message.status !== 'PENDING';
 
@@ -281,6 +283,8 @@ export function MessageBubble({
               ) : null}
               <MessageMedia conversationId={conversationId} message={message} />
             </>
+          ) : message.type === 'PIX' ? (
+            <MessagePix key={message.id} value={message.metadata?.pixKey} />
           ) : contacts.length > 0 ? (
             <MessageContact contacts={contacts} whatsappInstanceId={whatsappInstanceId} />
           ) : (
@@ -429,6 +433,8 @@ function QuotedTypeIcon({ type }: { type: MessageType }) {
       return <MapPin className={className} />;
     case 'CONTACT':
       return <UserRound className={className} />;
+    case 'PIX':
+      return <KeyRound className={className} />;
     default:
       return null;
   }

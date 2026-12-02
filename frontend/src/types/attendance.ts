@@ -22,6 +22,7 @@ export type MessageType =
   | 'CONTACT'
   | 'STICKER'
   | 'REACTION'
+  | 'PIX'
   | 'UNKNOWN';
 
 import type { TagSummary } from './crm';

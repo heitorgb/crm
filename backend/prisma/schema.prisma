@@ -110,6 +110,7 @@ enum MessageType {
   STICKER
   REACTION
   UNKNOWN
+  PIX
 }
 
 enum MessageStatus {

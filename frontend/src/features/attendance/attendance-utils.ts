@@ -113,6 +113,7 @@ const MESSAGE_TYPE_LABEL: Partial<Record<MessageType, string>> = {
   STICKER: 'Figurinha',
   LOCATION: 'Localização',
   CONTACT: 'Contato',
+  PIX: 'Chave Pix',
 };
 
 export function messageSnippet(content: string | null, type: MessageType): string {

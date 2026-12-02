@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ConversationMessage } from '@/types/attendance';
 import { MessageBubble } from './message-bubble';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 function buildMessage(
   status: ConversationMessage['status'],
@@ -66,6 +69,37 @@ describe('MessageBubble failure indicator', () => {
 
     expect(screen.queryByText('Não enviada')).toBeNull();
     expect(screen.queryByLabelText('Falha no envio')).toBeNull();
+  });
+});
+
+describe('MessageBubble Pix', () => {
+  function renderPix(writeText: (text: string) => Promise<void>) {
+    vi.stubGlobal('navigator', Object.create(navigator, { clipboard: { value: { writeText } } }));
+    renderBubble('RECEIVED', {
+      direction: 'INBOUND',
+      type: 'PIX',
+      content: 'Chave Pix',
+      metadata: { pixKey: { key: '11222333000181', keyType: 'CNPJ', merchantName: 'Loja Exemplo' } },
+    });
+  }
+
+  it('shows the merchant and copies the unformatted key', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    renderPix(writeText);
+
+    expect(screen.getByText('Loja Exemplo')).toBeTruthy();
+    expect(screen.getByText('CNPJ: 11.222.333/0001-81')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Copiar chave Pix' }));
+    expect(writeText).toHaveBeenCalledWith('11222333000181');
+    expect(await screen.findByText('Chave Pix copiada')).toBeTruthy();
+  });
+
+  it('keeps the key visible if clipboard access fails', async () => {
+    renderPix(vi.fn().mockRejectedValue(new Error('Clipboard unavailable')));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copiar chave Pix' }));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Não foi possível copiar'));
+    expect(screen.getByText('CNPJ: 11.222.333/0001-81')).toBeTruthy();
   });
 });
 

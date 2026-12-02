@@ -669,6 +669,13 @@ responde `409 CONVERSATION_NOT_HUMAN_OWNED`. O bot só responde enquanto a conve
 
 ### Presença e apresentação do chat
 
+- **Chave Pix**: mensagens interativas com botão `payment_info` e configuração
+  `pix_static_code` são gravadas como `PIX`. O chat exibe o nome informado, o tipo e a
+  chave, com a ação **Copiar chave Pix**. O formato exibido para CPF e CNPJ é só visual.
+  A cópia usa a chave recebida. O texto de prévia é **Chave Pix**, sem reproduzir a chave.
+  No histórico, mensagens antigas em `UNKNOWN` são exibidas como Pix se o evento original
+  `messages.upsert` estiver preservado no mesmo tenant. A recuperação não altera o registro
+  original e não se aplica a mensagens apagadas.
 - **Visualização única**: o webhook desembrulha os envelopes `viewOnceMessage`/
   `viewOnceMessageV2`/`viewOnceMessageV2Extension` (`unwrapViewOnce`, recursivo, cobrindo também
   `ephemeralMessage`/`deviceSentMessage`/`documentWithCaptionMessage`) e ainda usa

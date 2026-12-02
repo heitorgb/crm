@@ -2,6 +2,8 @@ import { Inject, Injectable } from '@nestjs/common';
 import { MessageDirection, MessageStatus, MessageType, Prisma } from '@prisma/client';
 import { buildPage, skipOf, type PageResult } from '../../common/http/pagination.js';
 import { TenantContextService } from '../../common/tenant-context/tenant-context.service.js';
+import { unwrapViewOnce } from '../../common/whatsapp/message-envelope.js';
+import { PIX_MESSAGE_CONTENT, readPixKey } from '../../common/whatsapp/pix-message.js';
 import { PrismaService } from '../../infrastructure/prisma/prisma.service.js';
 import { STORAGE, type StorageService } from '../../infrastructure/storage/storage.types.js';
 import {
@@ -190,7 +192,9 @@ export class MessagesService {
     const { tenantId, userId } = this.tenantContext.requireContext();
     await this.requireConversation(tenantId, conversationId);
 
-    return this.listByConversationId(tenantId, conversationId, page, perPage, userId);
+    const result = await this.listByConversationId(tenantId, conversationId, page, perPage, userId);
+    await this.restorePixKeys(tenantId, result.data);
+    return result;
   }
 
   async searchInConversation(conversationId: string, term: string): Promise<MessageSearchResultView[]> {
@@ -291,7 +295,9 @@ export class MessagesService {
       ? await this.listReactionsForTarget(tenantId, message.conversationId, message.externalMessageId)
       : [];
 
-    return toMessageView(message, reactions);
+    const view = toMessageView(message, reactions);
+    await this.restorePixKeys(tenantId, [view]);
+    return view;
   }
 
   /** Idempotent inbound persistence by (tenantId, externalMessageId). */
@@ -732,6 +738,46 @@ export class MessagesService {
       orderBy: { occurredAt: 'asc' },
     });
     return reactions.map(toMessageReactionView);
+  }
+
+  private async restorePixKeys(tenantId: string, messages: MessageView[]): Promise<void> {
+    const candidates = new Map<string, MessageView>();
+    for (const message of messages) {
+      const metadata = message.metadata;
+      if (
+        message.type === MessageType.UNKNOWN && message.externalMessageId &&
+        isRecord(metadata) && typeof metadata.instanceName === 'string' &&
+        metadata.deletedForEveryone !== true
+      ) {
+        candidates.set(`${metadata.instanceName}:messages.upsert:${message.externalMessageId}`, message);
+      }
+    }
+    if (candidates.size === 0) return;
+
+    const events = await this.prisma.webhookEvent.findMany({
+      where: {
+        tenantId,
+        provider: 'evolution',
+        eventType: 'messages.upsert',
+        externalEventId: { in: [...candidates.keys()] },
+      },
+      select: { externalEventId: true, payload: true },
+    });
+
+    for (const event of events) {
+      const message = candidates.get(event.externalEventId);
+      const data = isRecord(event.payload) ? event.payload.data : null;
+      if (!message || !isRecord(data)) continue;
+      const pixKey = readPixKey(unwrapViewOnce(data.message).message);
+      if (!pixKey) continue;
+      message.type = MessageType.PIX;
+      message.content = PIX_MESSAGE_CONTENT;
+      message.metadata = {
+        ...(message.metadata as Prisma.JsonObject),
+        viewOnce: false,
+        pixKey: { ...pixKey },
+      };
+    }
   }
 
   private async requireConversation(tenantId: string, conversationId: string): Promise<void> {

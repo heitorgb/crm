@@ -2065,6 +2065,100 @@ describe('WhatsApp attendance (integration)', () => {
       emit.mockRestore();
     });
 
+    it('captures Pix keys and recovers legacy Pix cards from their recorded events', async () => {
+      const instanceName = `pix-${randomUUID()}`;
+      await createInstance(ownerA, instanceName);
+      const pixKey = { key: '11222333000181', keyType: 'CNPJ', merchantName: 'Loja Exemplo' };
+      const interactive = {
+        interactiveMessage: {
+          nativeFlowMessage: {
+            buttons: [{
+              name: 'payment_info',
+              buttonParamsJson: JSON.stringify({
+                payment_settings: [{
+                  type: 'pix_static_code',
+                  pix_static_code: { key: pixKey.key, key_type: pixKey.keyType, merchant_name: pixKey.merchantName },
+                }],
+              }),
+            }],
+          },
+        },
+      };
+
+      const entries = [
+        { fromMe: false, message: interactive },
+        { fromMe: true, message: { deviceSentMessage: { message: { viewOnceMessage: { message: interactive } } } } },
+      ];
+      const results = await Promise.all(entries.map((entry) => postWebhook({
+        event: 'messages.upsert',
+        instance: instanceName,
+        data: {
+          key: { id: randomUUID(), fromMe: entry.fromMe, remoteJid: '5511999999999@s.whatsapp.net' },
+          message: entry.message,
+        },
+      })));
+      for (const response of results) expect(response.statusCode).toBe(200);
+
+      const messages = await prisma.message.findMany({ where: { tenantId: ownerA.tenantId } });
+      expect(messages).toHaveLength(2);
+      for (const message of messages) {
+        expect(message).toMatchObject({ type: 'PIX', content: 'Chave Pix', metadata: { pixKey } });
+        expect(message.metadata).not.toHaveProperty('viewOnce');
+      }
+
+      const legacy = messages.find((message) => message.direction === 'OUTBOUND')!;
+      await prisma.message.update({
+        where: { id: legacy.id },
+        data: { type: 'UNKNOWN', content: null, metadata: { instanceName, viewOnce: true } },
+      });
+      const url = `/api/conversations/${legacy.conversationId}/messages`;
+      const list = await app.inject({ method: 'GET', url, headers: authHeaders(ownerA) });
+      expect(list.statusCode).toBe(200);
+      expect(list.json().data).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          id: legacy.id,
+          type: 'PIX',
+          content: 'Chave Pix',
+          metadata: expect.objectContaining({ pixKey, viewOnce: false }),
+        }),
+      ]));
+      expect((await app.inject({ method: 'GET', url, headers: authHeaders(ownerB) })).statusCode).toBe(404);
+
+      await prisma.message.update({
+        where: { id: legacy.id },
+        data: { metadata: { instanceName, deletedForEveryone: true } },
+      });
+      const afterDelete = await app.inject({ method: 'GET', url, headers: authHeaders(ownerA) });
+      expect(afterDelete.json().data.find((message: { id: string }) => message.id === legacy.id).metadata)
+        .not.toHaveProperty('pixKey');
+    });
+
+    it('leaves malformed or unrelated interactive buttons out of Pix key handling', async () => {
+      const instanceName = `interactive-${randomUUID()}`;
+      await createInstance(ownerA, instanceName);
+      const response = await postWebhook({
+        event: 'messages.upsert',
+        instance: instanceName,
+        data: {
+          key: { id: randomUUID(), fromMe: false, remoteJid: '5511999999999@s.whatsapp.net' },
+          message: {
+            interactiveMessage: {
+              nativeFlowMessage: {
+                buttons: [
+                  { name: 'payment_info', buttonParamsJson: '{' },
+                  { name: 'cta_copy', buttonParamsJson: '{"copy_code":"not-a-pix-key"}' },
+                ],
+              },
+            },
+          },
+        },
+      });
+      expect(response.statusCode).toBe(200);
+      const message = await prisma.message.findFirstOrThrow({ where: { tenantId: ownerA.tenantId } });
+      expect(message.type).toBe('UNKNOWN');
+      expect(message.metadata).not.toHaveProperty('pixKey');
+    });
+
     it('captures media wrapped in a view-once message', async () => {
       const instanceName = `view-once-${randomUUID()}`;
       await createInstance(ownerA, instanceName);

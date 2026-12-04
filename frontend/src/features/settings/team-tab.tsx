@@ -48,7 +48,7 @@ const accessCopy: Record<AccessKind, {
   modules: {
     all: 'Todos os módulos',
     title: 'Permissões de acesso',
-    description: 'Escolha quais módulos este usuário poderá abrir e usar.',
+    description: 'Escolha os módulos e as permissões deste usuário.',
     error: 'Não foi possível alterar os módulos do usuário.',
   },
 };
@@ -118,6 +118,7 @@ export function TeamTab({ canManage }: { canManage: boolean }) {
     kind: AccessKind,
     selected: string[],
     restricted: boolean,
+    canViewUberDeliveries?: boolean,
   ): Promise<void> => {
     setAccessError(null);
     try {
@@ -125,7 +126,11 @@ export function TeamTab({ canManage }: { canManage: boolean }) {
         id: member.id,
         input: kind === 'stores'
           ? { storeIds: selected }
-          : { moduleAccessRestricted: restricted, moduleKeys: selected },
+          : {
+              moduleAccessRestricted: restricted,
+              moduleKeys: selected,
+              ...(canViewUberDeliveries !== undefined ? { canViewUberDeliveries } : {}),
+            },
       });
       setEditingAccess(null);
     } catch (caught) {
@@ -412,10 +417,13 @@ export function TeamTab({ canManage }: { canManage: boolean }) {
           options={editingOptions}
           initialSelected={accessIds(editingAccess.member, editingAccess.kind)}
           initialRestricted={editingAccess.kind === 'modules' ? editingAccess.member.moduleAccessRestricted : undefined}
+          initialCanViewUberDeliveries={editingAccess.kind === 'modules' ? editingAccess.member.canViewUberDeliveries : undefined}
           error={accessError}
           saving={updateMember.isPending}
           onCancel={() => setEditingAccess(null)}
-          onSave={(selected, restricted) => void handleAccessSave(editingAccess.member, editingAccess.kind, selected, restricted)}
+          onSave={(selected, restricted, canViewUberDeliveries) => void handleAccessSave(
+            editingAccess.member, editingAccess.kind, selected, restricted, canViewUberDeliveries,
+          )}
         />
       ) : null}
 

@@ -16,10 +16,11 @@ interface MemberAccessDialogProps {
   options: MemberAccessOption[];
   initialSelected: string[];
   initialRestricted?: boolean;
+  initialCanViewUberDeliveries?: boolean;
   error?: string | null;
   saving: boolean;
   onCancel: () => void;
-  onSave: (selected: string[], restricted: boolean) => void;
+  onSave: (selected: string[], restricted: boolean, canViewUberDeliveries?: boolean) => void;
 }
 
 export function MemberAccessDialog({
@@ -28,6 +29,7 @@ export function MemberAccessDialog({
   options,
   initialSelected,
   initialRestricted,
+  initialCanViewUberDeliveries,
   error,
   saving,
   onCancel,
@@ -35,6 +37,7 @@ export function MemberAccessDialog({
 }: MemberAccessDialogProps) {
   const [selected, setSelected] = useState<string[]>(initialSelected);
   const [restricted, setRestricted] = useState(initialRestricted ?? false);
+  const [canViewUberDeliveries, setCanViewUberDeliveries] = useState(initialCanViewUberDeliveries);
   const choosingModules = initialRestricted !== undefined;
 
   const toggle = (id: string): void => {
@@ -96,6 +99,18 @@ export function MemberAccessDialog({
               )}
             </fieldset>
           )}
+          {initialCanViewUberDeliveries !== undefined && (
+            <label className={optionClassName}>
+              <input
+                type="checkbox"
+                checked={canViewUberDeliveries}
+                onChange={(event) => setCanViewUberDeliveries(event.target.checked)}
+                disabled={saving}
+                className="size-5 shrink-0 cursor-pointer rounded border-border accent-primary"
+              />
+              Visualizar entregas da Uber
+            </label>
+          )}
         </div>
         <div className="shrink-0 space-y-2 border-t border-border py-3">
           {error && <p role="alert" className="text-sm text-danger">{error}</p>}
@@ -105,7 +120,11 @@ export function MemberAccessDialog({
             </Button>
             <Button
               className="h-11 flex-1 sm:flex-none"
-              onClick={() => onSave(choosingModules && !restricted ? [] : selected, restricted)}
+              onClick={() => onSave(
+                choosingModules && !restricted ? [] : selected,
+                restricted,
+                canViewUberDeliveries === initialCanViewUberDeliveries ? undefined : canViewUberDeliveries,
+              )}
               disabled={saving}
             >
               Salvar

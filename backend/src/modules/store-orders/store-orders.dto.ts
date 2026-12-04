@@ -1,15 +1,20 @@
-import { ArrayMaxSize, ArrayUnique, IsArray, IsEnum, IsISO8601, IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, ArrayUnique, IsArray, IsEnum, IsIn, IsISO8601, IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 import { DeliveryConfirmationMode, StoreOrderStatus } from '@prisma/client';
 import { IsBoolean } from 'class-validator';
 import { Type } from 'class-transformer';
 
 const DECIMAL_PATTERN = /^\d{1,10}(?:\.\d{1,4})?$/;
+const PRODUCT_ID_PATTERN = /^[1-9]\d{0,9}$/;
 
 export class ApprovedOrderItemDto {
   @IsString()
   @MinLength(1)
   @MaxLength(120)
   productCode!: string;
+
+  @IsOptional()
+  @Matches(PRODUCT_ID_PATTERN)
+  colorCode?: string | null;
 
   @IsString()
   @MinLength(1)
@@ -116,6 +121,80 @@ export class ApprovedOrderDto {
   @IsString()
   @Matches(DECIMAL_PATTERN)
   totalAmount?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(2_147_483_647)
+  revision?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  cancelled?: boolean;
+}
+
+export class StoreOrderSnapshotDto {
+  @IsInt()
+  @Min(0)
+  @Max(2_147_483_647)
+  revision!: number;
+
+  @IsBoolean()
+  cancelled!: boolean;
+
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => ApprovedOrderItemDto)
+  items!: ApprovedOrderItemDto[];
+
+  @Matches(DECIMAL_PATTERN)
+  totalAmount!: string;
+}
+
+class StoreOrderQuantityDto {
+  @Matches(PRODUCT_ID_PATTERN)
+  productCode!: string;
+
+  @ValidateIf((_, value) => value !== null)
+  @Matches(PRODUCT_ID_PATTERN)
+  colorCode!: string | null;
+
+  @IsInt()
+  @Min(0)
+  @Max(2_147_483_647)
+  quantity!: number;
+}
+
+export class EditOrderQuantitiesDto {
+  @IsInt()
+  @Min(0)
+  @Max(2_147_483_647)
+  revision!: number;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(200)
+  @ArrayUnique((item: StoreOrderQuantityDto) => JSON.stringify([item?.productCode, item?.colorCode]))
+  @ValidateNested({ each: true })
+  @Type(() => StoreOrderQuantityDto)
+  items!: StoreOrderQuantityDto[];
+}
+
+export const STORE_ORDER_SYNC_ERRORS = [
+  'ORDER_NOT_FOUND', 'ORDER_NOT_EDITABLE', 'ITEM_NOT_FOUND', 'AMBIGUOUS_ITEMS',
+  'INVALID_ITEMS', 'INSUFFICIENT_STOCK', 'REVISION_CONFLICT',
+] as const;
+
+export class CompleteOrderCommandDto {
+  @IsOptional()
+  @IsIn(STORE_ORDER_SYNC_ERRORS)
+  error?: typeof STORE_ORDER_SYNC_ERRORS[number];
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => StoreOrderSnapshotDto)
+  snapshot?: StoreOrderSnapshotDto;
 }
 
 export class CreateManualOrderDto {
@@ -128,6 +207,10 @@ export class CreateManualOrderDto {
 
   @IsUUID()
   contactId!: string;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsBoolean()
+  uberDelivery?: boolean;
 
   @IsString()
   @MinLength(1)
@@ -143,13 +226,17 @@ export class UpdateOrderStatusDto {
 export class UpdateOrderContactDto {
   @IsUUID()
   contactId!: string;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsBoolean()
+  uberDelivery?: boolean;
 }
 
 export class UpdateDeliveryCardsDto {
   @IsArray()
   @ArrayMaxSize(6)
   @ArrayUnique()
-  @IsEnum(StoreOrderStatus, { each: true })
+  @IsIn(Object.values(StoreOrderStatus).filter((status) => status !== 'EXCLUIDO'), { each: true })
   statuses!: StoreOrderStatus[];
 }
 

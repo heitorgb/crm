@@ -19,6 +19,7 @@ const REMINDER_BATCH_SIZE = 100;
 
 interface SeparationReminder {
   storeId: string;
+  uberDelivery: boolean;
   customer: string;
   store: string;
   waitingMinutes: number;
@@ -87,7 +88,7 @@ export class StoreOrderDeliverySchedulerService implements OnModuleInit {
       });
       return true;
     });
-    if (changed) this.realtime.emitToTenant(tenantId, 'store-order.updated', { orderId });
+    if (changed) this.realtime.emitToTenant(tenantId, 'store-order.updated', {});
   }
 
   private async remindUnseparated(tenantId: string, now: Date): Promise<void> {
@@ -105,21 +106,23 @@ export class StoreOrderDeliverySchedulerService implements OnModuleInit {
       const dueOrder = dueSeparationOrders(tenantId, store.id, cutoff);
       const overdue = await this.prisma.storeOrder.findMany({
         where: { ...dueOrder, separationReminderSentAt: null },
-        select: { id: true, customerName: true, externalOrderId: true, approvedAt: true, createdAt: true },
+        select: { id: true },
         orderBy: { approvedAt: 'asc' },
         take: REMINDER_BATCH_SIZE,
       });
-      for (const order of overdue) {
-        const marked = await this.prisma.storeOrder.updateMany({
-          where: { ...dueOrder, id: order.id, separationReminderSentAt: null },
+      for (const { id } of overdue) {
+        const [order] = await this.prisma.storeOrder.updateManyAndReturn({
+          where: { ...dueOrder, id, separationReminderSentAt: null },
           data: { separationReminderSentAt: now },
+          select: { uberDelivery: true, customerName: true, externalOrderId: true, approvedAt: true, createdAt: true },
         });
-        if (marked.count === 0) continue;
-        this.realtime.emitToTenant(tenantId, 'store-order.updated', { orderId: order.id });
+        if (!order) continue;
+        this.realtime.emitToTenant(tenantId, 'store-order.updated', {});
         const manual = isManualStoreOrder(order.externalOrderId);
         const waitingSince = manual ? order.createdAt : order.approvedAt;
         reminders.push({
           storeId: store.id,
+          uberDelivery: order.uberDelivery,
           customer: order.customerName?.trim()
             || (manual ? 'Pedido manual' : `Pedido #${order.externalOrderId}`),
           store: store.name,
@@ -149,14 +152,19 @@ export class StoreOrderDeliverySchedulerService implements OnModuleInit {
           AND: [this.modules.membersWithModule(MODULE_KEYS.DELIVERIES)],
         },
       },
-      select: { id: true, token: true, tenantUser: { select: { role: true, storeAccess: { select: { storeId: true } } } } },
+      select: { id: true, token: true, tenantUser: { select: {
+        role: true, canViewUberDeliveries: true, storeAccess: { select: { storeId: true } },
+      } } },
     });
     const invalidDeviceIds: string[] = [];
     for (const device of devices) {
-      const linkedStoreIds = device.tenantUser.storeAccess.map((link) => link.storeId);
-      const visible = hasFullStoreAccess(device.tenantUser.role, linkedStoreIds.length)
-        ? reminders
-        : reminders.filter((reminder) => linkedStoreIds.includes(reminder.storeId));
+      const { role, canViewUberDeliveries, storeAccess } = device.tenantUser;
+      const linkedStoreIds = storeAccess.map((link) => link.storeId);
+      const allStores = hasFullStoreAccess(role, linkedStoreIds.length);
+      const visible = reminders.filter((reminder) =>
+        (allStores || linkedStoreIds.includes(reminder.storeId))
+        && (!reminder.uberDelivery || role !== 'USER' || canViewUberDeliveries),
+      );
       if (visible.length === 0) continue;
       const push = buildSeparationReminderPush(visible);
       if ((await this.fcm.send(device.token, push)) === 'invalid-token') invalidDeviceIds.push(device.id);

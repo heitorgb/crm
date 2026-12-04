@@ -10,6 +10,7 @@ import {
   IsUUID,
   MaxLength,
   MinLength,
+  ValidateIf,
 } from 'class-validator';
 import type { Role } from '@prisma/client';
 
@@ -54,6 +55,10 @@ export class UpdateMemberDto {
   @IsOptional()
   @IsBoolean()
   moduleAccessRestricted?: boolean;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsBoolean()
+  canViewUberDeliveries?: boolean;
 
   @IsOptional()
   @IsArray()

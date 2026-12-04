@@ -6,10 +6,11 @@ import { StoreOrdersController } from './store-orders.controller.js';
 import { StoreOrdersService } from './store-orders.service.js';
 import { StoreOrderDeliverySchedulerService } from './store-order-delivery-scheduler.service.js';
 import { StoreOrderWhatsAppReminderService } from './store-order-whatsapp-reminder.service.js';
+import { StoreOrderSyncService } from './store-order-sync.service.js';
 
 @Module({
   imports: [ModulesModule, ConversationsModule, WhatsAppModule],
   controllers: [StoreOrdersController],
-  providers: [StoreOrdersService, StoreOrderDeliverySchedulerService, StoreOrderWhatsAppReminderService],
+  providers: [StoreOrdersService, StoreOrderDeliverySchedulerService, StoreOrderWhatsAppReminderService, StoreOrderSyncService],
 })
 export class StoreOrdersModule {}

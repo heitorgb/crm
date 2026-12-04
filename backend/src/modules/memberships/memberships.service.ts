@@ -39,6 +39,7 @@ export interface MemberWithUser {
   active: boolean;
   storeIds: string[];
   moduleAccessRestricted: boolean;
+  canViewUberDeliveries: boolean;
   moduleKeys: string[];
 }
 
@@ -68,6 +69,7 @@ const MEMBER_WITH_USER_SELECT = {
   user: { select: { name: true, email: true, avatarUpdatedAt: true } },
   storeAccess: { select: { storeId: true } },
   moduleAccessRestricted: true,
+  canViewUberDeliveries: true,
   moduleAccess: { select: { module: { select: { key: true } } } },
 } satisfies Prisma.TenantUserSelect;
 
@@ -263,6 +265,7 @@ export class MembershipsService {
           ...(dto.role !== undefined ? { role: dto.role } : {}),
           ...(dto.active !== undefined ? { active: dto.active } : {}),
           ...(moduleAccessRestricted !== undefined ? { moduleAccessRestricted } : {}),
+          ...(dto.canViewUberDeliveries !== undefined ? { canViewUberDeliveries: dto.canViewUberDeliveries } : {}),
           ...(storeIds ? { updatedAt: new Date() } : {}),
         },
         select: MEMBER_WITH_USER_SELECT,
@@ -289,7 +292,7 @@ export class MembershipsService {
         : member;
     });
 
-    if (storeIds !== undefined || moduleAccessRestricted !== undefined || dto.role !== undefined) {
+    if (storeIds !== undefined || moduleAccessRestricted !== undefined || dto.role !== undefined || dto.canViewUberDeliveries !== undefined) {
       await this.storeAccess.refreshRealtimeRooms(tenantId, updated.id, updated.userId, updated.role);
     }
 
@@ -359,6 +362,7 @@ function toMemberWithUser(member: PrismaMemberWithUser): MemberWithUser {
     active: member.active,
     storeIds: member.storeAccess.map((link) => link.storeId),
     moduleAccessRestricted: member.moduleAccessRestricted || member.moduleAccess.length > 0,
+    canViewUberDeliveries: member.canViewUberDeliveries,
     moduleKeys: member.moduleAccess.map((link) => link.module.key),
   };
 }

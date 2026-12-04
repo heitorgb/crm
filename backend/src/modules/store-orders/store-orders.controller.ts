@@ -6,12 +6,13 @@ import { RateLimitGuard } from '../../common/http/rate-limit/rate-limit.guard.js
 import { Public, Roles } from '../auth/decorators/auth.decorators.js';
 import { MODULE_KEYS } from '../modules/modules.constants.js';
 import { RequireModule } from '../modules/require-module.decorator.js';
-import { ApprovedOrderDto, CreateManualOrderDto, CreateStoreDto, ListStoreOrdersDto, UpdateDeliveryCardsDto, UpdateOrderContactDto, UpdateOrderStatusDto, UpdateStoreDto } from './store-orders.dto.js';
+import { ApprovedOrderDto, CompleteOrderCommandDto, CreateManualOrderDto, CreateStoreDto, EditOrderQuantitiesDto, ListStoreOrdersDto, UpdateDeliveryCardsDto, UpdateOrderContactDto, UpdateOrderStatusDto, UpdateStoreDto } from './store-orders.dto.js';
 import { StoreOrdersService } from './store-orders.service.js';
+import { StoreOrderSyncService } from './store-order-sync.service.js';
 
 @Controller('store-orders')
 export class StoreOrdersController {
-  constructor(private readonly orders: StoreOrdersService) {}
+  constructor(private readonly orders: StoreOrdersService, private readonly sync: StoreOrderSyncService) {}
 
   @Roles('OWNER', 'ADMIN')
   @RequireModule(MODULE_KEYS.DELIVERIES)
@@ -133,7 +134,50 @@ export class StoreOrdersController {
   @RequireModule(MODULE_KEYS.DELIVERIES)
   @Patch(':id/contact')
   updateContact(@Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateOrderContactDto) {
-    return this.orders.updateContact(id, dto.contactId);
+    return this.orders.updateContact(id, dto.contactId, dto.uberDelivery);
+  }
+
+  @RequireModule(MODULE_KEYS.DELIVERIES)
+  @Post(':id/refresh-items')
+  @HttpCode(202)
+  refreshItems(@Param('id', ParseUUIDPipe) id: string) {
+    return this.orders.queueOrderChange(id, 'REFRESH');
+  }
+
+  @RequireModule(MODULE_KEYS.DELIVERIES)
+  @Patch(':id/items')
+  @HttpCode(202)
+  editItems(@Param('id', ParseUUIDPipe) id: string, @Body() dto: EditOrderQuantitiesDto) {
+    return this.orders.queueOrderChange(id, 'EDIT_QUANTITIES', dto);
+  }
+
+  @RequireModule(MODULE_KEYS.DELIVERIES)
+  @Delete(':id')
+  @HttpCode(202)
+  cancelOrder(@Param('id', ParseUUIDPipe) id: string) {
+    return this.orders.queueOrderChange(id, 'CANCEL');
+  }
+
+  @Public()
+  @UseGuards(RateLimitGuard)
+  @RateLimit({ name: 'store-order-commands', limit: 120, windowMs: 60_000 })
+  @Get('stores/:storeId/commands')
+  listCommands(@Param('storeId', ParseUUIDPipe) storeId: string, @Headers('authorization') authorization: string | undefined) {
+    return this.sync.listCommands(storeId, authorization);
+  }
+
+  @Public()
+  @UseGuards(RateLimitGuard)
+  @RateLimit({ name: 'store-order-command-result', limit: 120, windowMs: 60_000 })
+  @Post('stores/:storeId/commands/:id/result')
+  @HttpCode(204)
+  completeCommand(
+    @Param('storeId', ParseUUIDPipe) storeId: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CompleteOrderCommandDto,
+    @Headers('authorization') authorization: string | undefined,
+  ) {
+    return this.sync.completeCommand(storeId, id, authorization, dto);
   }
 
   @Public()
@@ -146,6 +190,6 @@ export class StoreOrdersController {
     @Body() dto: ApprovedOrderDto,
     @Headers('authorization') authorization: string | undefined,
   ) {
-    return this.orders.receiveApproved(storeId, authorization, dto);
+    return this.sync.receiveApproved(storeId, authorization, dto);
   }
 }

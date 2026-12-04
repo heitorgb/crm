@@ -143,6 +143,10 @@ membro `USER` da organização pode abrir e usar.
   módulo que importe `ModulesModule` precisa vir depois de `AuthModule` em `app.module.ts`, senão o
   guard de módulos roda sem contexto de tenant e responde 401.
 - O formulário de pedido manual usa Entregas para gravar o pedido e Contatos para escolher o cliente.
+- No mesmo diálogo, **Visualizar entregas da Uber** começa marcada. Ao desmarcá-la, o
+  usuário vê apenas entregas próprias nas lojas a que tem acesso. A regra vale para a
+  listagem, contadores, histórico, acesso direto e lembretes de separação no app.
+  A API de membros expõe a opção como `canViewUberDeliveries`.
 
 ## Cache e consistência
 

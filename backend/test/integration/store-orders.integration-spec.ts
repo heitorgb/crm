@@ -3,6 +3,7 @@ import sharp from 'sharp';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { PrismaService } from '../../src/infrastructure/prisma/prisma.service.js';
 import { RealtimeService } from '../../src/infrastructure/realtime/realtime.service.js';
+import { FcmClient } from '../../src/infrastructure/push/fcm.client.js';
 import { StoreOrderDeliverySchedulerService } from '../../src/modules/store-orders/store-order-delivery-scheduler.service.js';
 import { StoreOrderWhatsAppReminderService } from '../../src/modules/store-orders/store-order-whatsapp-reminder.service.js';
 import { ConversationProcessingService } from '../../src/modules/conversations/conversation-processing.service.js';
@@ -69,7 +70,7 @@ describe('Store order approval (integration)', () => {
         origin: 'STORE_APPROVAL',
       }),
     ]);
-    expect(emitted).toHaveBeenCalledExactlyOnceWith(ownerA.tenantId, 'store-order.updated', { orderId: first.json().id });
+    expect(emitted).toHaveBeenCalledExactlyOnceWith(ownerA.tenantId, 'store-order.updated', {});
     emitted.mockRestore();
   });
 
@@ -99,6 +100,69 @@ describe('Store order approval (integration)', () => {
     expect(next.statusCode).toBe(200);
     expect((await app.inject({ method: 'GET', url: `/api/store-orders/${next.json().id}`,
       headers: authHeaders(ownerA) })).json()).toMatchObject({ items, totalAmount: '51' });
+  });
+
+  it('synchronizes versioned quantity changes and a soft deletion across the store and CRM', async () => {
+    const store = await createStore(ownerA);
+    const foreign = await createStore(ownerB);
+    const published = (revision: number, quantity: number, cancelled = false) => ({
+      revision, cancelled, totalAmount: String(quantity * 10 + 12),
+      items: [
+        { productCode: '42', colorCode: '1', description: 'Peça azul', quantity: String(quantity), unitPrice: '10', lineTotal: String(quantity * 10) },
+        { productCode: '42', colorCode: '2', description: 'Peça preta', quantity: '1', unitPrice: '12', lineTotal: '12' },
+      ],
+    });
+    const push = (snapshot: ReturnType<typeof published>) => app.inject({
+      method: 'POST', url: `/api/store-orders/stores/${store.id}/approved`,
+      headers: { authorization: `Bearer ${store.secret}` },
+      payload: { externalOrderId: '123', approvedAt: '2026-11-05T12:00:00.000Z', ...snapshot },
+    });
+    const legacy = await approve(store.id, store.secret);
+    const { id } = legacy.json() as { id: string };
+    const orderPath = `/api/store-orders/${id}`;
+    const commandsPath = `/api/store-orders/stores/${store.id}/commands`;
+    const actorHeaders = authHeaders(ownerA);
+    const storeHeaders = { authorization: `Bearer ${store.secret}` };
+    const detail = () => app.inject({ method: 'GET', url: orderPath, headers: actorHeaders });
+    const queue = (revision: number) => app.inject({
+      method: 'PATCH', url: `${orderPath}/items`, headers: actorHeaders,
+      payload: { revision, items: [{ productCode: '42', colorCode: '1', quantity: 3 }] },
+    });
+    const complete = (commandId: string, snapshot: ReturnType<typeof published>) => app.inject({
+      method: 'POST', url: `${commandsPath}/${commandId}/result`, headers: storeHeaders, payload: { snapshot },
+    });
+
+    expect((await queue(0)).statusCode).toBe(409);
+    const refresh = await app.inject({ method: 'POST', url: `${orderPath}/refresh-items`, headers: actorHeaders });
+    expect(refresh.statusCode).toBe(202);
+    expect((await complete(refresh.json().id, published(0, 1))).statusCode).toBe(204);
+    const edit = await queue(0);
+    expect(edit.statusCode).toBe(202);
+    expect((await queue(0)).statusCode).toBe(409);
+    expect((await app.inject({ method: 'DELETE', url: orderPath, headers: authHeaders(ownerB) })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url: commandsPath, headers: { authorization: `Bearer ${foreign.secret}` } })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'GET', url: commandsPath, headers: storeHeaders })).json()).toEqual([
+      { id: edit.json().id, externalOrderId: '123', kind: 'EDIT_QUANTITIES', expectedRevision: 0,
+        items: [{ productCode: '42', colorCode: '1', quantity: 3 }] },
+    ]);
+    expect((await detail()).json()).toMatchObject({ storeRevision: 0, totalAmount: '22' });
+    expect((await complete(edit.json().id, published(1, 3))).statusCode).toBe(204);
+    expect((await detail()).json()).toMatchObject({ storeRevision: 1, totalAmount: '42', items: published(1, 3).items });
+    expect((await push(published(2, 4))).statusCode).toBe(200);
+    expect((await push(published(1, 3))).statusCode).toBe(200);
+    expect((await detail()).json()).toMatchObject({ storeRevision: 2, totalAmount: '52' });
+
+    const cancellation = await app.inject({ method: 'DELETE', url: orderPath, headers: actorHeaders });
+    expect(cancellation.statusCode).toBe(202);
+    expect((await detail()).json().status).toBe('SEPARANDO');
+    for (const snapshot of [published(3, 4, true), published(3, 4, true)]) {
+      expect((await complete(cancellation.json().id, snapshot)).statusCode).toBe(204);
+    }
+    expect((await detail()).json()).toMatchObject({ status: 'EXCLUIDO', storeRevision: 3 });
+    const list = await app.inject({ method: 'GET', url: '/api/store-orders', headers: actorHeaders });
+    expect(list.json().data).toEqual([]);
+    expect(await prisma.storeOrderStatusChange.findMany({ where: { tenantId: ownerA.tenantId, orderId: id, status: 'EXCLUIDO' } }))
+      .toEqual([expect.objectContaining({ actorMembershipId: ownerA.membershipId, previousStatus: 'SEPARANDO' })]);
   });
 
   it('rejects a foreign or invalid store credential', async () => {
@@ -228,7 +292,7 @@ describe('Store order approval (integration)', () => {
       payload: { storeId: store.id, contactId: contact.id, orderText: 'Pedido recebido por telefone' },
     });
     expect(created.statusCode).toBe(201);
-    expect(created.json()).toMatchObject({ status: 'SEPARANDO', contactId: contact.id });
+    expect(created.json()).toMatchObject({ status: 'SEPARANDO', contactId: contact.id, uberDelivery: false });
     expect(created.json().externalOrderId).toMatch(/^manual:/);
 
     const moved = await app.inject({
@@ -264,15 +328,83 @@ describe('Store order approval (integration)', () => {
     const contact = await prisma.contact.create({
       data: { tenantId: ownerA.tenantId, name: 'Contato teste' },
     });
-    const payload = { requestId: randomUUID(), storeId: store.id, contactId: contact.id, orderText: 'Pedido manual' };
+    const payload = { requestId: randomUUID(), storeId: store.id, contactId: contact.id, orderText: 'Pedido manual', uberDelivery: true };
     const send = () => app.inject({ method: 'POST', url: '/api/store-orders/manual', headers: authHeaders(ownerA), payload });
     const first = await send();
     const retry = await send();
     expect(first.statusCode).toBe(201);
+    expect(first.json().uberDelivery).toBe(true);
     expect(retry.statusCode).toBe(201);
     expect(retry.json().id).toBe(first.json().id);
+    const conflict = await app.inject({ method: 'POST', url: '/api/store-orders/manual', headers: authHeaders(ownerA),
+      payload: { ...payload, uberDelivery: false } });
+    expect(conflict.statusCode).toBe(409);
     expect(await prisma.storeOrder.count({ where: { tenantId: ownerA.tenantId } })).toBe(1);
     expect(await prisma.storeOrderStatusChange.count({ where: { tenantId: ownerA.tenantId } })).toBe(1);
+  });
+
+  it('keeps Uber deliveries out of the courier’s list, history, direct access and push without widening store access', async () => {
+    const courier = await seedMember(app, prisma, ownerA.tenantId, { name: 'Motoboy' });
+    const fcm = app.get(FcmClient);
+    const configured = vi.spyOn(fcm, 'isConfigured').mockReturnValue(true);
+    const send = vi.spyOn(fcm, 'send').mockResolvedValue('sent');
+    try {
+      const store = await createStore(ownerA);
+      const anotherStore = await createStore(ownerA);
+      const own = (await approve(store.id, store.secret, 'own')).json().id as string;
+      const uber = (await approve(store.id, store.secret, 'uber')).json().id as string;
+      const another = (await approve(anotherStore.id, anotherStore.secret, 'other')).json().id as string;
+      const contact = await prisma.contact.create({ data: { tenantId: ownerA.tenantId, name: 'Cliente Uber' } });
+      const detail = (actor: SeededTenant, id: string) => app.inject({
+        method: 'GET', url: `/api/store-orders/${id}`, headers: authHeaders(actor),
+      });
+      const link = (actor: SeededTenant, id: string, uberDelivery: boolean) => app.inject({
+        method: 'PATCH', url: `/api/store-orders/${id}/contact`, headers: authHeaders(actor),
+        payload: { contactId: contact.id, uberDelivery },
+      });
+      const move = (actor: SeededTenant, id: string, status: string) => app.inject({
+        method: 'PATCH', url: `/api/store-orders/${id}/status`, headers: authHeaders(actor), payload: { status },
+      });
+      const list = (actor: SeededTenant, query = '') => app.inject({
+        method: 'GET', url: `/api/store-orders${query}`, headers: authHeaders(actor),
+      });
+      const updateCourier = (payload: { storeIds?: string[]; canViewUberDeliveries?: boolean }) => app.inject({
+        method: 'PATCH', url: `/api/members/${courier.membershipId}`, headers: authHeaders(ownerA), payload,
+      });
+
+      expect((await detail(ownerA, uber)).json().uberDelivery).toBe(false);
+      expect((await link(ownerA, uber, true)).json()).toMatchObject({ contactId: contact.id, uberDelivery: true });
+      expect((await updateCourier({ storeIds: [store.id] })).json().canViewUberDeliveries).toBe(true);
+      expect((await detail(courier, uber)).statusCode).toBe(200);
+      expect((await updateCourier({ canViewUberDeliveries: false })).json()).toMatchObject({
+        storeIds: [store.id], canViewUberDeliveries: false,
+      });
+
+      expect((await list(courier)).json()).toMatchObject({ data: [{ id: own }], counts: { SEPARANDO: 1 }, canViewUberDeliveries: false });
+      expect((await list(courier, '?search=uber')).json().data).toEqual([]);
+      for (const id of [uber, another]) expect((await detail(courier, id)).statusCode).toBe(404);
+      expect((await detail(ownerB, uber)).statusCode).toBe(404);
+      expect((await move(courier, uber, 'SEPARADO')).statusCode).toBe(404);
+      expect((await link(courier, uber, false)).statusCode).toBe(404);
+      expect((await link(courier, own, true)).statusCode).toBe(403);
+
+      await prisma.store.update({ where: { id: store.id }, data: { separationReminderMinutes: 5 } });
+      const device = await prisma.pushDevice.create({ data: {
+        tenantId: ownerA.tenantId, tenantUserId: courier.membershipId, token: randomUUID(), platform: 'ANDROID',
+      } });
+      await deliveryScheduler.scan(new Date('2026-11-05T12:06:00.000Z'));
+      expect(send).toHaveBeenCalledExactlyOnceWith(device.token, expect.objectContaining({ body: expect.stringContaining('Ana · Loja teste') }));
+
+      for (const status of ['SEPARADO', 'EM_ROTA', 'ENTREGUE']) {
+        expect((await move(ownerA, uber, status)).statusCode).toBe(200);
+      }
+      expect((await list(courier, '?status=ENTREGUE')).json()).toMatchObject({ data: [], counts: { SEPARANDO: 1 } });
+      expect((await list(ownerA, '?status=ENTREGUE')).json()).toMatchObject({ data: [{ id: uber }], counts: { ENTREGUE: 1 } });
+    } finally {
+      configured.mockRestore();
+      send.mockRestore();
+      await prisma.user.delete({ where: { id: courier.userId } });
+    }
   });
 
   it('manages only its own stores, changes delivery mode, and rotates the credential', async () => {
@@ -400,6 +532,38 @@ describe('Store order approval (integration)', () => {
     expect(detail.json()).toMatchObject({ status: 'ENTREGUE' });
   });
 
+  it('applies the status priority before paginating active orders', async () => {
+    const store = await createStore(ownerA);
+    const base = { tenantId: ownerA.tenantId, storeId: store.id };
+    const approvedAt = (seconds: number) => new Date(Date.UTC(2026, 10, 5, 12, 0, seconds));
+    await prisma.storeOrder.createMany({ data: [
+      ...Array.from({ length: 198 }, (_, index) => ({
+        ...base, status: 'SEPARANDO' as const, externalOrderId: `separando-${index}`, approvedAt: approvedAt(index * 2),
+      })),
+      { ...base, status: 'PENDENTE_SEPARACAO', externalOrderId: 'pendente', approvedAt: approvedAt(393) },
+      { ...base, status: 'OBSERVACAO', externalOrderId: 'observacao-antiga', approvedAt: approvedAt(400) },
+      { ...base, status: 'OBSERVACAO', externalOrderId: 'observacao-recente', approvedAt: approvedAt(401) },
+      { ...base, status: 'SEPARADO', externalOrderId: 'separado', approvedAt: approvedAt(402) },
+      { ...base, status: 'EM_ROTA', externalOrderId: 'em-rota', approvedAt: approvedAt(403) },
+    ] });
+
+    const list = (page: number) => app.inject({
+      method: 'GET', url: `/api/store-orders?page=${page}`, headers: authHeaders(ownerA),
+    });
+    const first = await list(1);
+    expect(first.statusCode).toBe(200);
+    expect(first.json().meta).toMatchObject({ total: 203, totalPages: 2 });
+    expect(first.json().data.map((order: { externalOrderId: string }) => order.externalOrderId)).toEqual([
+      'separando-197', 'pendente', ...Array.from({ length: 197 }, (_, index) => `separando-${196 - index}`), 'observacao-recente',
+    ]);
+    const second = await list(2);
+    expect(second.statusCode).toBe(200);
+    expect(second.json().data.map((order: { externalOrderId: string }) => order.externalOrderId)).toEqual([
+      'observacao-antiga', 'separado', 'em-rota',
+    ]);
+    expect((await list(3)).json().data).toEqual([]);
+  });
+
   it('paginates delivered orders and counts only orders the user can access', async () => {
     const store = await createStore(ownerA);
     const otherStore = await createStore(ownerA);
@@ -519,7 +683,7 @@ describe('Store order approval (integration)', () => {
     expect((await prisma.storeOrder.findUniqueOrThrow({ where: { id: separatingId } })).separationReminderSentAt).toEqual(late);
     expect((await prisma.storeOrder.findUniqueOrThrow({ where: { id: separatedId } })).separationReminderSentAt).toBeNull();
     expect((await prisma.storeOrder.findUniqueOrThrow({ where: { id: otherId } })).separationReminderSentAt).toBeNull();
-    expect(emitted).toHaveBeenCalledExactlyOnceWith(ownerA.tenantId, 'store-order.updated', { orderId: separatingId });
+    expect(emitted).toHaveBeenCalledExactlyOnceWith(ownerA.tenantId, 'store-order.updated', {});
     emitted.mockRestore();
   });
 

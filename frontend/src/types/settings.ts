@@ -15,6 +15,7 @@ export interface Member {
   active: boolean;
   storeIds: string[];
   moduleAccessRestricted: boolean;
+  canViewUberDeliveries: boolean;
   moduleKeys: string[];
 }
 
@@ -30,5 +31,6 @@ export interface UpdateMemberInput {
   active?: boolean;
   storeIds?: string[];
   moduleAccessRestricted?: boolean;
+  canViewUberDeliveries?: boolean;
   moduleKeys?: string[];
 }

@@ -1,8 +1,8 @@
 # Pedidos das lojas — fluxo operacional
 
 > Status: base de dados, recepção de pedidos aprovados, tela de Entregas e confirmação automática
-> implementadas. Envio de status à loja e permissões por loja ainda
-> não estão implementados.
+> implementadas. Acesso por loja é descrito em [multi-tenancy](./multi-tenancy.md#acesso-por-loja-dentro-do-tenant-implementado).
+> A sincronização de quantidades e exclusão está disponível para pedidos integrados.
 
 Entregas é controlado pelo módulo `deliveries` da organização. Ao desabilitá-lo,
 o menu, a tela e as operações da API ficam indisponíveis. O sistema de pedidos
@@ -19,11 +19,8 @@ um `StoreOrder` em `SEPARANDO`, identificado por `(storeId, externalOrderId)`.
 Repetir o mesmo evento não cria outro pedido nem altera seu status. Pedido ainda
 pendente de aprovação na loja não aparece no fluxo operacional do CRM.
 
-O usuário movimentará o pedido no CRM. Cada mudança confirmada será registrada em
-`StoreOrderStatusChange` e, em etapa posterior, enviada ao sistema da loja como evento
-idempotente. A cópia do status operacional na loja não deve ser editada de forma independente.
-Falhas de entrega do evento deverão ser mostradas como falha de sincronização, sem desfazer
-uma movimentação já confirmada no CRM.
+O CRM registra as mudanças operacionais em `StoreOrderStatusChange`. A loja aplica
+as mudanças comerciais de quantidade e exclusão, com suas regras de estoque.
 
 ## Dados desta etapa
 
@@ -85,10 +82,10 @@ Content-Type: application/json
 O `storeId` e a credencial identificam a loja e seu tenant. O payload não escolhe o
 tenant e não aceita campos extras. A resposta traz `id`, `status` e `created`. A
 primeira chamada cria o pedido em `SEPARANDO` e grava a entrada no histórico;
-reenvios com o mesmo `externalOrderId` retornam o pedido existente sem reabrir o
-status nem criar outro histórico. Um reenvio pode preencher itens ausentes em pedidos
-recebidos antes desta atualização, mas não altera itens já gravados. Correções posteriores
-dos itens e valores precisam de contrato próprio.
+reenvios com o mesmo `externalOrderId` retornam o pedido existente. Reenvios sem revisão
+podem preencher itens ausentes. A instalação atualizada envia `revision`, `cancelled` e
+`colorCode` por item, com `null` para peça sem cor. Uma revisão superior atualiza itens e
+total, preservando o status operacional, e `cancelled: true` move o pedido para **Excluído**.
 
 ## Cadastro de lojas no CRM
 
@@ -114,19 +111,56 @@ sempre escopam a loja pelo tenant da membership. Listagens e edições não reto
 hash nem a credencial. `GET /api/store-orders/stores` continua listando apenas lojas
 ativas para a tela de Entregas.
 
-## Contrato a implementar nas próximas etapas
+## Edição e exclusão de pedidos integrados
 
-Atualizações posteriores dos dados vindos da loja ainda precisam de contrato próprio.
+Abra o detalhe de um pedido do site em **Entregas**. Use **Editar quantidades** para
+alterar somente a quantidade das linhas existentes. A loja identifica cada linha pela
+peça e pela cor, valida o estoque e recalcula o total. Em pedidos antigos, **Carregar itens
+da loja** atualiza essa identificação antes da edição.
+Ao abrir a edição, o detalhe rola até o formulário, que recebe o foco.
+
+**Excluir pedido** pede confirmação e solicita à loja a transição para `X`. A loja mantém o
+registro e aplica sua regra de devolução de estoque. O CRM marca **Excluído** após a confirmação
+e retira o pedido da lista em andamento e do histórico de entregues. O detalhe e o histórico
+de status preservam o registro. Pedidos manuais seguem o fluxo próprio do CRM.
+No celular, a confirmação usa o mesmo recuo lateral do detalhe do pedido.
+
+As operações usam a mesma visibilidade por loja e modalidade de entrega da tela. A loja
+busca comandos pendentes com `GET /api/store-orders/stores/:storeId/commands` e confirma com
+`POST /api/store-orders/stores/:storeId/commands/:id/result`, usando a credencial existente.
+O CRM mostra a confirmação pendente e mantém itens, total e status exibidos até receber
+o resultado ou uma atualização mais recente da loja. A edição exige a revisão exibida.
+Quando outra alteração já mudou a revisão, a loja devolve os dados atuais para nova conferência.
+
+O CRM persiste a operação antes de responder. Na loja, mudanças e resultado são gravados
+juntos, com o identificador do comando protegendo contra repetição. Edições e exclusões
+feitas na loja reenfileiram o retrato atualizado. A entrega usa a fila de aprovações com
+revisão para que a confirmação de um envio anterior preserve atualizações mais recentes.
+Primeiro atualize o banco e a API do CRM com `20261204130000_store_order_sync`. Em seguida,
+atualize cada instalação do sistema de pedidos para habilitar o consumo dos comandos.
 
 ## Vínculo de contato e aviso do status atual
 
 No detalhe do pedido, a lista para vincular um contato mostra a foto de perfil ao lado do
 nome e do telefone. Quando a foto está indisponível, a lista mostra as iniciais do contato.
 O campo de busca fica visível enquanto os resultados rolam dentro da lista.
+No celular, o botão **Vincular** fica abaixo do seletor. Nomes e telefones longos
+são truncados no campo quando a largura disponível é insuficiente.
 
 `PATCH /api/store-orders/:id/contact` vincula um contato acessível ao usuário, sempre
 no mesmo tenant e respeitando as lojas às quais ele tem acesso. O vínculo não muda
 o status do pedido nem cria uma movimentação de status.
+
+O interruptor **Entrega pela Uber** aparece junto à escolha do contato nos pedidos do
+site e no formulário de pedido manual. Ele começa desligado para indicar entrega por
+motoboy próprio. Ligá-lo salva a marcação junto com o contato e exibe o selo **Uber**
+na lista e no detalhe. A marcação serve para identificação no CRM.
+
+`PATCH /api/store-orders/:id/contact` e `POST /api/store-orders/manual` aceitam o booleano
+`uberDelivery`. Omitir o campo ao vincular preserva o tipo atual. A migration
+`20261204120000_uber_deliveries` classifica os pedidos existentes e os novos sem marcação
+como entrega própria. A permissão **Visualizar entregas da Uber** é gerenciada por usuário
+em [Configurações → Equipe](./modules.md#módulos-por-usuário-implementado).
 
 | Status ao vincular | Comportamento |
 | --- | --- |
@@ -164,6 +198,9 @@ recolhe o campo e limpa o termo digitado. A partir de `md`, o campo fica sempre 
 A lista é paginada em até 200 pedidos por página. Cada card de status filtra a lista antes
 da paginação. A API `GET /api/store-orders` aceita `status` e `page` e retorna os contadores
 por status junto com os dados da página.
+Na lista de pedidos em andamento, **Separando** e **Pendente** compartilham a primeira
+prioridade. Em seguida aparecem **Observação**, **Separado** e **Em rota**, nessa ordem.
+Dentro de cada grupo, os pedidos mais recentes aparecem primeiro.
 A organização escolhe quais desses cards aparecem em **Configurações → Lojas**.
 Os cards visíveis dividem automaticamente a largura disponível na tela.
 Somente `OWNER` e `ADMIN` alteram a escolha; ela vale para todos os usuários da organização
@@ -174,15 +211,17 @@ A lista é exibida em uma área com rolagem para não aumentar indefinidamente a
 No celular, os cards exibem o cliente na primeira linha e a loja, o identificador do pedido
 e os selos na segunda. O endereço aparece em uma linha adicional quando disponível.
 
-Novos pedidos e mudanças de status emitem `store-order.updated` apenas à sala do
-tenant no realtime. A tela invalida sua lista ao receber o evento ou reconectar e
-consulta novamente a cada 30 segundos para recuperar eventos perdidos.
+Novos pedidos e mudanças emitem `store-order.updated` à sala do tenant. O evento
+solicita uma nova consulta e carrega um objeto vazio. A API aplica o acesso por loja
+e por modalidade de entrega a cada consulta. A tela também consulta ao reconectar
+e a cada 30 segundos para recuperar eventos perdidos.
 
 ### Movimentação em lote
 
 Em **Entrega**, use **Selecionar pedidos** no cabeçalho e marque os pedidos na lista. No celular,
 a ação aparece como um ícone ao lado da lupa. **Selecionar todos** no celular, ou **Selecionar
 todos da lista** nas demais telas, marca somente os pedidos exibidos pelos filtros atuais.
+Ao iniciar a seleção, a tela rola até os controles de movimentação em lote.
 Mudanças nos filtros encerram a seleção.
 O campo **Status de destino** oferece as transições permitidas para todos os pedidos marcados.
 No celular, o campo e o botão **Mover** ficam na mesma linha.
@@ -278,8 +317,7 @@ vencidos ainda são encontrados no banco. O job usa a fila configurada por `QUEU
 o processamento aguarda a reativação. No modo manual, o prazo fica vazio e a entrega
 continua dependendo da ação de um usuário. Sair de rota para `OBSERVACAO` cancela o prazo.
 A mudança da configuração da loja não altera pedidos que já entraram em rota.
-A publicação das mudanças para o sistema da loja continua sendo uma etapa própria;
-até lá, o status é confirmado somente no CRM.
+Os status operacionais de separação e entrega são mantidos no CRM.
 
 Ao abrir um pedido, `GET /api/store-orders/:id` busca os itens, quantidades, preços
 unitários e total gravados no CRM, sempre com escopo do tenant. A listagem não envia
@@ -292,12 +330,6 @@ em telas maiores, os itens aparecem em tabela.
 Na implantação, aplique a migration do CRM e atualize a API do CRM antes de atualizar
 as lojas. A API anterior rejeita os novos campos. O payload continua aceitando pedidos
 de instalações que ainda não enviam itens.
-
-Evento do CRM para a loja: ID estável do evento, `externalOrderId`, status operacional,
-data da mudança e versão/ordem da mudança. O receptor deverá rejeitar eventos antigos e
-deduplicar repetições. A entrega confiável requer uma fila persistente de saída e histórico
-de tentativas. Endpoints, credenciais e políticas de retry serão definidos antes da
-implementação da integração.
 
 As migrations são `20261105090000_store_order_foundation` e
 `20261105100000_store_inbound_secret`; `20261107090000_store_logos` acrescenta o

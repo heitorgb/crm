@@ -3,22 +3,26 @@ import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, Clock3, ListChecks, MapPin, Plus, Search, Square, SquareCheck, TriangleAlert, X } from 'lucide-react';
 import { ContactPicker } from '@/features/contacts/contact-picker';
-import { apiRequest } from '@/lib/api-client';
+import { ApiError, apiRequest } from '@/lib/api-client';
+import { focusAndReveal } from '@/lib/focus-and-reveal';
 import { SearchInput } from '@/components/common/search-input';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { useRealtime } from '@/providers/use-realtime';
 import { useAuthStore } from '@/stores/auth-store';
 import { StoreLogo } from './store-logo';
+import { StoreOrderSyncActions, type StoreOrderSyncCommand } from './store-order-sync-actions';
 
-type Status = 'PENDENTE_SEPARACAO' | 'SEPARANDO' | 'SEPARADO' | 'EM_ROTA' | 'OBSERVACAO' | 'ENTREGUE';
+type Status = 'PENDENTE_SEPARACAO' | 'SEPARANDO' | 'SEPARADO' | 'EM_ROTA' | 'OBSERVACAO' | 'ENTREGUE' | 'EXCLUIDO';
 type Store = { id: string; name: string; logoUpdatedAt: string | null };
-type ManualOrderRequest = { requestId: string; storeId: string; contactId: string; orderText: string };
+type ManualOrderRequest = { requestId: string; storeId: string; contactId: string; orderText: string; uberDelivery: boolean };
 type Order = {
   id: string; externalOrderId: string; customerName: string | null; orderText: string | null;
   status: Status; approvedAt: string; enteredRouteAt: string | null;
+  uberDelivery: boolean;
   deliveryDueAt: string | null; deliveryConfirmationMode: 'AUTOMATIC' | 'MANUAL' | null;
   deliveryConfirmationSource: 'AUTOMATIC' | 'MANUAL' | null;
   separationReminderSentAt?: string | null;
@@ -28,12 +32,15 @@ type Order = {
 };
 const isSeparationLate = (order: Order) =>
   Boolean(order.separationReminderSentAt) && (order.status === 'PENDENTE_SEPARACAO' || order.status === 'SEPARANDO');
-type OrderItem = { productCode: string; description: string; quantity: string; unitPrice: string; lineTotal: string };
-type OrderDetail = Order & { items: OrderItem[] | null; totalAmount: string | null };
+type OrderItem = { productCode: string; colorCode?: string | null; description: string; quantity: string; unitPrice: string; lineTotal: string };
+type OrderDetail = Order & {
+  items: OrderItem[] | null; totalAmount: string | null; storeRevision: number | null; syncCommands: StoreOrderSyncCommand[];
+};
 type OrdersResult = {
   data: Order[];
   counts: Partial<Record<Status, number>>;
   meta: { totalPages: number };
+  canViewUberDeliveries: boolean;
 };
 type BulkMoveResult = { order: Order } & ({ error: string } | { notification: Order['statusNotification'] });
 const MAX_PARALLEL_STATUS_UPDATES = 4;
@@ -45,6 +52,15 @@ const quantity = (value: string) => quantityFormatter.format(Number(value));
 
 function orderCustomerName(order: Order) {
   return order.contact?.name ?? order.customerName ?? `Pedido ${order.externalOrderId}`;
+}
+
+function UberDeliverySwitch({ id, checked, onCheckedChange, disabled }: {
+  id: string; checked: boolean; onCheckedChange: (checked: boolean) => void; disabled: boolean;
+}) {
+  return <div className="flex items-center gap-3">
+    <Switch id={id} checked={checked} onCheckedChange={onCheckedChange} disabled={disabled} />
+    <Label htmlFor={id} className="cursor-pointer">Entrega pela Uber</Label>
+  </div>;
 }
 
 function updateOrderStatus(id: string, status: Status) {
@@ -157,16 +173,16 @@ function OrderItems({ items, totalAmount }: { items: OrderItem[]; totalAmount: s
 
 const labels: Record<Status, string> = {
   PENDENTE_SEPARACAO: 'Pendente', SEPARANDO: 'Separando', SEPARADO: 'Separado',
-  EM_ROTA: 'Em rota', OBSERVACAO: 'Observação', ENTREGUE: 'Entregue',
+  EM_ROTA: 'Em rota', OBSERVACAO: 'Observação', ENTREGUE: 'Entregue', EXCLUIDO: 'Excluído',
 };
 const statusBackground: Record<Status, string> = {
   PENDENTE_SEPARACAO: 'bg-amber-700', SEPARANDO: 'bg-orange-700', SEPARADO: 'bg-blue-800',
-  EM_ROTA: 'bg-emerald-800', OBSERVACAO: 'bg-rose-900', ENTREGUE: 'bg-slate-700',
+  EM_ROTA: 'bg-emerald-800', OBSERVACAO: 'bg-rose-900', ENTREGUE: 'bg-slate-700', EXCLUIDO: 'bg-red-800',
 };
 const next: Record<Status, Status[]> = {
   PENDENTE_SEPARACAO: ['SEPARANDO', 'OBSERVACAO'], SEPARANDO: ['SEPARADO', 'OBSERVACAO'],
   SEPARADO: ['EM_ROTA', 'OBSERVACAO'], EM_ROTA: ['ENTREGUE', 'OBSERVACAO'],
-  OBSERVACAO: ['PENDENTE_SEPARACAO', 'SEPARANDO', 'SEPARADO', 'EM_ROTA'], ENTREGUE: [],
+  OBSERVACAO: ['PENDENTE_SEPARACAO', 'SEPARANDO', 'SEPARADO', 'EM_ROTA'], ENTREGUE: [], EXCLUIDO: [],
 };
 const groups = [
   { key: 'pending', label: labels.PENDENTE_SEPARACAO, status: 'PENDENTE_SEPARACAO' },
@@ -193,6 +209,7 @@ export function StoreOrdersPage() {
   const [bulkStatus, setBulkStatus] = useState<Status | ''>('');
   const [formStoreId, setFormStoreId] = useState('');
   const [contactId, setContactId] = useState('');
+  const [manualUberDelivery, setManualUberDelivery] = useState(false);
   const [orderText, setOrderText] = useState('');
   const lastManualRequest = useRef<ManualOrderRequest | null>(null);
   const [error, setError] = useState('');
@@ -226,7 +243,13 @@ export function StoreOrdersPage() {
     queryKey: ['store-orders', 'detail', selected?.id],
     queryFn: () => apiRequest<OrderDetail>(`/store-orders/${selected!.id}`),
     enabled: selected !== null,
+    retry: (failureCount, cause) => !(cause instanceof ApiError && cause.status === 404) && failureCount < 3,
+    refetchInterval: (query) => query.state.data?.syncCommands?.[0]?.completedAt === null ? 3_000 : 30_000,
   });
+  const selectedStatus = detail.data?.status === 'EXCLUIDO' ? 'EXCLUIDO' : selected?.status;
+  const canViewUberDeliveries = orders.data?.canViewUberDeliveries === true;
+  const orderUnavailable = (detail.error instanceof ApiError && detail.error.status === 404)
+    || (orders.data?.canViewUberDeliveries === false && selected?.uberDelivery);
   function setManualOpen(open: boolean) {
     setSearchParams((params) => {
       if (open) {
@@ -237,6 +260,10 @@ export function StoreOrdersPage() {
       return params;
     }, { replace: !open });
   }
+
+  useEffect(() => {
+    if (selectedStatus === 'EXCLUIDO') void queryClient.invalidateQueries({ queryKey: ['store-orders', 'list'] });
+  }, [selectedStatus, queryClient]);
 
   useEffect(() => {
     if (!socket) return;
@@ -257,7 +284,7 @@ export function StoreOrdersPage() {
   const create = useMutation({
     mutationFn: (body: ManualOrderRequest) => apiRequest('/store-orders/manual', { method: 'POST', body }),
     onSuccess: () => {
-      setFormStoreId(''); setContactId(''); setOrderText(''); setError('');
+      setFormStoreId(''); setContactId(''); setOrderText(''); setManualUberDelivery(false); setError('');
       lastManualRequest.current = null;
       void queryClient.invalidateQueries({ queryKey: ['store-orders', 'list'] });
     },
@@ -304,10 +331,13 @@ export function StoreOrdersPage() {
     },
   });
   const [linkContactId, setLinkContactId] = useState('');
+  const [linkUberDelivery, setLinkUberDelivery] = useState(false);
   const linkContact = useMutation({
-    mutationFn: (contactId: string) => apiRequest<Order>(`/store-orders/${selected?.id}/contact`, { method: 'PATCH', body: { contactId } }),
+    mutationFn: ({ id, contactId, uberDelivery }: { id: string; contactId: string; uberDelivery: boolean }) =>
+      apiRequest<Order>(`/store-orders/${id}/contact`, { method: 'PATCH', body: { contactId, uberDelivery } }),
     onSuccess: async (updated) => {
-      setSelected(updated); setLinkContactId(''); setError('');
+      setSelected((current) => current?.id === updated.id ? updated : current);
+      setError('');
       await queryClient.invalidateQueries({ queryKey: ['store-orders', 'list'] });
       void queryClient.invalidateQueries({ queryKey: ['store-orders', 'detail'] });
       void queryClient.invalidateQueries({ queryKey: ['attendance'] });
@@ -445,7 +475,8 @@ export function StoreOrdersPage() {
     {activeGroup !== 'all' && <Button variant="ghost" onClick={() => changeFilter('all')}>
       {showingDelivered ? 'Voltar aos pedidos em andamento' : 'Mostrar todos'}
     </Button>}
-    {bulkSelection && <div id="store-orders-selection" className="space-y-1 rounded-md border bg-card p-2 sm:space-y-2 sm:p-3">
+    {bulkSelection && <section id="store-orders-selection" ref={focusAndReveal} tabIndex={-1} aria-label="Movimentação em lote"
+      className="scroll-mt-3 space-y-1 rounded-md border bg-card p-2 sm:space-y-2 sm:p-3">
       <div className="flex flex-wrap items-center justify-between gap-x-2">
         <p className="text-sm font-medium">Selecionados: {selectedOrders.length}</p>
         <Button
@@ -484,7 +515,7 @@ export function StoreOrdersPage() {
       </form>
       {selectedOrders.length > 0 && bulkStatuses.length === 0 && <p className="text-xs text-muted-foreground sm:text-sm">Os pedidos selecionados não têm um status de destino em comum.</p>}
       {(destination === 'SEPARADO' || destination === 'EM_ROTA') && <p className="text-xs text-muted-foreground sm:text-sm">Cada pedido com contato vinculado gera um aviso pelo WhatsApp da loja.</p>}
-    </div>}
+    </section>}
     {bulkMove.isPending && <p role="status" className="text-sm text-muted-foreground">Movendo pedidos…</p>}
     {loadingOrders ? <p className="text-sm text-muted-foreground">Carregando pedidos…</p> : orders.isError ? <p role="alert" className="text-sm text-danger">Não foi possível carregar os pedidos.</p> : visible.length === 0 ? <div className="rounded-xl border bg-card p-8 text-center text-muted-foreground">{showingDelivered ? 'Nenhum pedido entregue encontrado.' : 'Nenhum pedido encontrado.'}</div> :
       <div key={`${activeGroup}-${page}`} className="max-h-[60vh] space-y-1.5 overflow-y-auto pr-1 scrollbar-thin sm:space-y-2">{visible.map((order) => <button
@@ -497,6 +528,8 @@ export function StoreOrdersPage() {
           if (bulkSelection) toggleBulkOrder(order.id);
           else {
             setError('');
+            setLinkContactId('');
+            setLinkUberDelivery(order.uberDelivery);
             setSelected(order);
           }
         }}
@@ -506,6 +539,7 @@ export function StoreOrdersPage() {
         <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-1.5 sm:flex sm:flex-wrap sm:gap-x-2">
           <strong className="col-span-2 truncate text-sm leading-5 sm:text-base sm:leading-6">{orderCustomerName(order)}</strong>
           <span className="col-start-2 row-start-2 flex items-center gap-1 whitespace-nowrap sm:gap-2">
+            {order.uberDelivery && <span className="rounded bg-black px-1.5 text-xs font-semibold text-white sm:px-2 sm:py-0.5" aria-label="Entrega pela Uber">Uber</span>}
             <span className={`${statusBackground[order.status]} rounded px-1.5 text-xs font-semibold text-white sm:px-2 sm:py-0.5`}>{labels[order.status]}</span>
             {isSeparationLate(order) && <span className="rounded bg-red-700 px-1.5 text-xs font-semibold text-white sm:px-2 sm:py-0.5">Atrasado</span>}
           </span>
@@ -552,45 +586,65 @@ export function StoreOrdersPage() {
           <Plus strokeWidth={3.5} aria-hidden="true" />
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] overflow-y-auto overscroll-contain p-4 sm:max-h-[85vh] sm:p-5"><DialogHeader><DialogTitle>Novo pedido manual</DialogTitle></DialogHeader>
+      <DialogContent className="max-h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] grid-cols-1 overflow-y-auto overscroll-contain p-4 sm:max-h-[85vh] sm:p-5"><DialogHeader><DialogTitle>Novo pedido manual</DialogTitle></DialogHeader>
       <form className="space-y-4" onSubmit={(event) => {
         event.preventDefault();
         if (!canCreateOrder) return;
+        const uberDelivery = canViewUberDeliveries && manualUberDelivery;
         const previous = lastManualRequest.current;
-        const requestId = previous?.storeId === formStoreId && previous.contactId === contactId && previous.orderText === trimmedOrderText
+        const requestId = previous?.storeId === formStoreId && previous.contactId === contactId
+          && previous.orderText === trimmedOrderText && previous.uberDelivery === uberDelivery
           ? previous.requestId
           : crypto.randomUUID();
-        const request = { requestId, storeId: formStoreId, contactId, orderText: trimmedOrderText };
+        const request = { requestId, storeId: formStoreId, contactId, orderText: trimmedOrderText, uberDelivery };
         lastManualRequest.current = request;
         setError('');
         create.mutate(request, { onSuccess: () => setManualOpen(false) });
       }}>
         <div className="space-y-2"><Label htmlFor="manual-store">Loja</Label><select id="manual-store" required value={formStoreId} disabled={create.isPending} onChange={(event) => setFormStoreId(event.target.value)} className="h-10 w-full rounded-md border bg-background px-3 text-sm"><option value="">Selecione a loja</option>{(stores.data ?? []).map((store) => <option key={store.id} value={store.id}>{store.name}</option>)}</select></div>
         <div className="space-y-2"><Label htmlFor="manual-contact">Contato</Label><ContactPicker id="manual-contact" value={contactId} onValueChange={setContactId} disabled={create.isPending}/></div>
+        {canViewUberDeliveries && <UberDeliverySwitch id="manual-uber-delivery" checked={manualUberDelivery} onCheckedChange={setManualUberDelivery} disabled={create.isPending} />}
         <div className="space-y-2"><Label htmlFor="manual-text">Texto do pedido</Label><Textarea id="manual-text" required maxLength={4000} value={orderText} disabled={create.isPending} onChange={(event) => setOrderText(event.target.value)} placeholder="Descreva o pedido" rows={6}/></div>
         {error && <p role="alert" className="text-sm text-danger">{error}</p>}
         <Button type="submit" className="w-full sm:w-auto" disabled={!canCreateOrder}>Criar pedido</Button>
       </form>
     </DialogContent></Dialog>
 
-    <Dialog open={selected !== null} onOpenChange={(open) => { if (!open) setSelected(null); }}><DialogContent className="max-h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] overflow-y-auto p-4 sm:max-h-[85vh] sm:max-w-2xl sm:p-5"><DialogHeader><DialogTitle>Detalhe do pedido</DialogTitle></DialogHeader>
-      {selected && <div className="space-y-4 text-sm"><p className="font-medium">{selected.contact?.name ?? selected.customerName ?? 'Cliente não informado'} · {selected.store.name}</p>
-        <p className="flex items-center gap-2 text-muted-foreground">Status: <span className={`${statusBackground[selected.status]} rounded px-2 py-0.5 text-xs font-semibold text-white`}>{labels[selected.status]}</span></p>
-        {selected.status === 'EM_ROTA' && selected.deliveryDueAt && <p className="text-muted-foreground">Entrega presumida automaticamente após {new Date(selected.deliveryDueAt).toLocaleString('pt-BR')}, se o pedido continuar em rota.</p>}
-        {selected.status === 'EM_ROTA' && selected.deliveryConfirmationMode === 'MANUAL' && <p className="text-muted-foreground">A entrega precisa ser confirmada manualmente.</p>}
-        {selected.status === 'ENTREGUE' && selected.deliveryConfirmationSource === 'AUTOMATIC' && <p className="text-muted-foreground">Entrega presumida automaticamente, sem confirmação do destinatário.</p>}
-        {selected.contact?.address && <p className="flex gap-2"><MapPin className="size-4"/>{selected.contact.address}</p>}
-        {!selected.contact && <div className="flex items-end gap-2 rounded-md border bg-muted/30 p-3">
-          <div className="flex-1 space-y-1"><p className="text-xs text-muted-foreground">Nenhum contato vinculado — vincule para habilitar mensagens automáticas.</p><ContactPicker id="link-contact" value={linkContactId} onValueChange={setLinkContactId} showAvatars disabled={linkContact.isPending}/></div>
-          <Button size="sm" disabled={!linkContactId || linkContact.isPending} onClick={() => linkContact.mutate(linkContactId)}>Vincular</Button>
+    <Dialog open={selected !== null} onOpenChange={(open) => { if (!open) setSelected(null); }}><DialogContent className="max-h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] grid-cols-1 overflow-y-auto p-4 sm:max-h-[85vh] sm:max-w-2xl sm:p-5"><DialogHeader><DialogTitle>Detalhe do pedido</DialogTitle></DialogHeader>
+      {orderUnavailable && <p role="alert" className="text-sm text-danger">Pedido indisponível.</p>}
+      {selected && selectedStatus && !orderUnavailable && <div className="space-y-4 text-sm"><p className="break-words font-medium">{selected.contact?.name ?? selected.customerName ?? 'Cliente não informado'} · {selected.store.name}</p>
+        <p className="flex flex-wrap items-center gap-2 text-muted-foreground">Status: <span className={`${statusBackground[selectedStatus]} rounded px-2 py-0.5 text-xs font-semibold text-white`}>{labels[selectedStatus]}</span>
+          {selected.uberDelivery && <span className="rounded bg-black px-2 py-0.5 text-xs font-semibold text-white">Entrega pela Uber</span>}
+        </p>
+        {selectedStatus === 'EM_ROTA' && selected.deliveryDueAt && <p className="text-muted-foreground">Entrega presumida automaticamente após {new Date(selected.deliveryDueAt).toLocaleString('pt-BR')}, se o pedido continuar em rota.</p>}
+        {selectedStatus === 'EM_ROTA' && selected.deliveryConfirmationMode === 'MANUAL' && <p className="text-muted-foreground">A entrega precisa ser confirmada manualmente.</p>}
+        {selectedStatus === 'ENTREGUE' && selected.deliveryConfirmationSource === 'AUTOMATIC' && <p className="text-muted-foreground">Entrega presumida automaticamente, sem confirmação do destinatário.</p>}
+        {selected.contact?.address && <p className="flex gap-2"><MapPin className="size-4 shrink-0"/><span className="min-w-0 break-words">{selected.contact.address}</span></p>}
+        {!selected.contact && selectedStatus !== 'EXCLUIDO' && <div className="space-y-3 rounded-md border bg-muted/30 p-3">
+          <p className="text-xs text-muted-foreground">Nenhum contato vinculado — vincule para habilitar mensagens automáticas.</p>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+            <ContactPicker id="link-contact" value={linkContactId} onValueChange={setLinkContactId} showAvatars disabled={linkContact.isPending}/>
+            <Button size="sm" disabled={!linkContactId || linkContact.isPending} onClick={() => linkContact.mutate({
+              id: selected.id, contactId: linkContactId, uberDelivery: canViewUberDeliveries && linkUberDelivery,
+            })}>Vincular</Button>
+          </div>
+          {canViewUberDeliveries && <UberDeliverySwitch id="link-uber-delivery" checked={linkUberDelivery} onCheckedChange={setLinkUberDelivery} disabled={linkContact.isPending} />}
         </div>}
         {selected.contactNotification && <p role={selected.contactNotification.status === 'FAILED' ? 'alert' : 'status'} className={selected.contactNotification.status === 'FAILED' ? 'text-warning' : 'text-muted-foreground'}>{selected.contactNotification.message}</p>}
         {selected.statusNotification && <p role={selected.statusNotification.status === 'FAILED' ? 'alert' : 'status'} className={selected.statusNotification.status === 'FAILED' ? 'text-warning' : 'text-muted-foreground'}>{selected.statusNotification.message}</p>}
         <p className="flex gap-2 text-muted-foreground"><Clock3 className="size-4"/>Aprovado em {new Date(selected.approvedAt).toLocaleString('pt-BR')}</p>
         {detail.isPending ? <p className="text-muted-foreground">Carregando itens…</p> : detail.isError ? <p role="alert" className="text-danger">Não foi possível carregar os itens deste pedido.</p> : detail.data?.items?.length ? <OrderItems items={detail.data.items} totalAmount={detail.data.totalAmount} /> : detail.data?.items === null ? <p className="text-muted-foreground">Itens indisponíveis para este pedido.</p> : null}
+        {detail.data && /^[1-9]\d{0,9}$/.test(selected.externalOrderId) && <StoreOrderSyncActions
+          key={selected.id} id={selected.id} revision={detail.data.storeRevision ?? null} items={detail.data.items}
+          latest={detail.data.syncCommands?.[0]} excluded={selectedStatus === 'EXCLUIDO'}
+          onQueued={(command) => {
+            const queryKey = ['store-orders', 'detail', selected.id];
+            queryClient.setQueryData<OrderDetail>(queryKey, (current) => current && { ...current, syncCommands: [command] });
+            void queryClient.invalidateQueries({ queryKey });
+          }} />}
         {selected.orderText && <div className="whitespace-pre-wrap rounded-md border bg-muted/40 p-3">{selected.orderText}</div>}
         {error && <p role="alert" className="text-danger">{error}</p>}
-        <div className="flex flex-wrap gap-2">{next[selected.status].map((status) => <button key={status} type="button" disabled={move.isPending} onClick={() => move.mutate({ id: selected.id, status })} className={`${statusBackground[status]} inline-flex h-9 items-center justify-center rounded-md px-4 py-2 text-sm font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50`}>{labels[status]}</button>)}</div>
+        <div className="flex flex-wrap gap-2">{next[selectedStatus].map((status) => <button key={status} type="button" disabled={move.isPending} onClick={() => move.mutate({ id: selected.id, status })} className={`${statusBackground[status]} inline-flex h-9 items-center justify-center rounded-md px-4 py-2 text-sm font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50`}>{labels[status]}</button>)}</div>
       </div>}
     </DialogContent></Dialog>
   </div>;

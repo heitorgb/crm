@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { MessageStatus, Prisma, StoreOrderStatus } from '@prisma/client';
+import { MessageStatus, Prisma, StoreOrderStatus, type StoreOrderCommandKind } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { AppException } from '../../common/errors/app.exception.js';
 import { buildPage, skipOf } from '../../common/http/pagination.js';
@@ -11,15 +11,14 @@ import { RealtimeService } from '../../infrastructure/realtime/realtime.service.
 import { ALLOWED_AVATAR_FORMATS, MediaProcessingService } from '../../infrastructure/media/media-processing.service.js';
 import { STORAGE, type StorageService } from '../../infrastructure/storage/storage.types.js';
 import type { Env } from '../../config/env.validation.js';
-import { ModuleDisabledError } from '../modules/modules.errors.js';
 import { ModulesService } from '../modules/modules.service.js';
 import { MODULE_KEYS } from '../modules/modules.constants.js';
-import { extractWebhookSecret, generateWebhookSecret, webhookSecretMatches } from '../integrations/webhooks/webhook-secret.js';
+import { generateWebhookSecret } from '../integrations/webhooks/webhook-secret.js';
 import { ConversationProcessingService } from '../conversations/conversation-processing.service.js';
 import { ConversationsService } from '../conversations/conversations.service.js';
 import { StoreAccessService } from '../store-access/store-access.service.js';
 import { EvolutionClient } from '../whatsapp/evolution/evolution.client.js';
-import { STORE_ORDERS_PAGE_SIZE, type ApprovedOrderDto, type CreateManualOrderDto, type CreateStoreDto, type ListStoreOrdersDto, type UpdateStoreDto } from './store-orders.dto.js';
+import { STORE_ORDERS_PAGE_SIZE, type CreateManualOrderDto, type CreateStoreDto, type EditOrderQuantitiesDto, type ListStoreOrdersDto, type UpdateStoreDto } from './store-orders.dto.js';
 
 const STATUS_MESSAGES: Partial<Record<StoreOrderStatus, string>> = {
   SEPARADO: 'Seu pedido está separado e pronto para envio! 📦',
@@ -54,7 +53,15 @@ const STATUS_TRANSITIONS: Record<StoreOrderStatus, StoreOrderStatus[]> = {
   EM_ROTA: ['ENTREGUE', 'OBSERVACAO'],
   OBSERVACAO: ['PENDENTE_SEPARACAO', 'SEPARANDO', 'SEPARADO', 'EM_ROTA'],
   ENTREGUE: [],
+  EXCLUIDO: [],
 };
+
+const ACTIVE_ORDER_GROUPS: StoreOrderStatus[][] = [
+  ['SEPARANDO', 'PENDENTE_SEPARACAO'],
+  ['OBSERVACAO'],
+  ['SEPARADO'],
+  ['EM_ROTA'],
+];
 
 @Injectable()
 export class StoreOrdersService {
@@ -292,10 +299,10 @@ export class StoreOrdersService {
       throw new AppException('STORE_ID_INVALID', 'Loja inválida.', 400);
     }
     const term = search?.trim().slice(0, 120);
-    const scope = await this.storeAccess.current();
+    const { filter, canViewUberDeliveries } = await this.currentOrderAccess();
     const where: Prisma.StoreOrderWhereInput = {
       tenantId,
-      AND: [this.storeAccess.storeOrderFilter(scope)],
+      AND: [filter],
       ...(storeId ? { storeId } : {}),
       ...(term ? { OR: [
         { externalOrderId: { contains: term, mode: 'insensitive' } },
@@ -303,44 +310,101 @@ export class StoreOrdersService {
         { contact: { name: { contains: term, mode: 'insensitive' } } },
       ] } : {}),
     };
-    const [data, grouped] = await this.prisma.$transaction([
-      this.prisma.storeOrder.findMany({
-        where: { ...where, status: status ?? { not: 'ENTREGUE' } },
-        omit: { items: true },
-        include: { store: { select: { id: true, name: true, logoUpdatedAt: true } }, contact: { select: { id: true, name: true, address: true } } },
-        orderBy: [
-          ...(status === 'ENTREGUE' ? [{ deliveredAt: { sort: 'desc', nulls: 'last' } } as const] : []),
-          { approvedAt: 'desc' },
-          { id: 'desc' },
-        ],
-        skip: skipOf(page, STORE_ORDERS_PAGE_SIZE),
-        take: STORE_ORDERS_PAGE_SIZE,
-      }),
-      this.prisma.storeOrder.groupBy({ by: ['status'], where, _count: { _all: true } }),
-    ]);
-    const counts = Object.fromEntries(grouped.map((item) => [item.status, item._count._all]));
-    const total = status
-      ? counts[status] ?? 0
-      : grouped.reduce((sum, item) => sum + (item.status === 'ENTREGUE' ? 0 : item._count._all), 0);
-    return { ...buildPage(data, total, page, STORE_ORDERS_PAGE_SIZE), counts };
+    return this.prisma.$transaction(async (tx) => {
+      const grouped = await tx.storeOrder.groupBy({ by: ['status'], where, _count: { _all: true } });
+      const counts: Partial<Record<StoreOrderStatus, number>> = Object.fromEntries(
+        grouped.map(({ status, _count }) => [status, _count._all]),
+      );
+      const groups = status ? [[status]] : ACTIVE_ORDER_GROUPS;
+      const groupTotals = groups.map((group) => group.reduce((sum, value) => sum + (counts[value] ?? 0), 0));
+      const total = groupTotals.reduce((sum, count) => sum + count, 0);
+      let skip = skipOf(page, STORE_ORDERS_PAGE_SIZE);
+      let remaining = STORE_ORDERS_PAGE_SIZE;
+      const data = [];
+      for (const [index, group] of groups.entries()) {
+        const count = groupTotals[index];
+        if (skip >= count) {
+          skip -= count;
+          continue;
+        }
+        const take = Math.min(remaining, count - skip);
+        data.push(...await tx.storeOrder.findMany({
+          where: { ...where, status: { in: group } },
+          omit: { items: true },
+          include: { store: { select: { id: true, name: true, logoUpdatedAt: true } }, contact: { select: { id: true, name: true, address: true } } },
+          orderBy: [
+            ...(status === 'ENTREGUE' ? [{ deliveredAt: { sort: 'desc', nulls: 'last' } } as const] : []),
+            { approvedAt: 'desc' },
+            { id: 'desc' },
+          ],
+          skip,
+          take,
+        }));
+        remaining -= take;
+        if (remaining === 0) break;
+        skip = 0;
+      }
+      return { ...buildPage(data, total, page, STORE_ORDERS_PAGE_SIZE), counts, canViewUberDeliveries };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
 
   async getOrder(id: string) {
     const { tenantId } = this.tenantContext.requireContext();
-    const scope = await this.storeAccess.current();
+    const { filter } = await this.currentOrderAccess();
     const order = await this.prisma.storeOrder.findFirst({
-      where: { id, tenantId, AND: [this.storeAccess.storeOrderFilter(scope)] },
-      include: { store: { select: { id: true, name: true, logoUpdatedAt: true } }, contact: { select: { id: true, name: true, address: true } } },
+      where: { id, tenantId, AND: [filter] },
+      include: {
+        store: { select: { id: true, name: true, logoUpdatedAt: true } },
+        contact: { select: { id: true, name: true, address: true } },
+        syncCommands: { select: { id: true, kind: true, completedAt: true, error: true }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 1 },
+      },
     });
     if (!order) throw new AppException('ORDER_NOT_FOUND', 'Pedido não encontrado.', 404);
     return order;
+  }
+
+  async queueOrderChange(id: string, kind: StoreOrderCommandKind, edit?: EditOrderQuantitiesDto) {
+    const { tenantId, membershipId } = this.tenantContext.requireContext();
+    const { filter } = await this.currentOrderAccess();
+    const order = await this.prisma.storeOrder.findFirst({
+      where: { id, tenantId, AND: [filter] },
+      select: { externalOrderId: true, status: true, storeRevision: true, storeId: true,
+        store: { select: { active: true, integrationSecretHash: true } } },
+    });
+    if (!order) throw new AppException('ORDER_NOT_FOUND', 'Pedido não encontrado.', 404);
+    if (!/^[1-9]\d{0,9}$/.test(order.externalOrderId) || Number(order.externalOrderId) > 2_147_483_647
+      || !order.store.active || !order.store.integrationSecretHash) {
+      throw new AppException('ORDER_NOT_INTEGRATED', 'O pedido não está vinculado ao sistema de pedidos da loja.', 409);
+    }
+    if (order.status === 'EXCLUIDO') throw new AppException('ORDER_ALREADY_CANCELLED', 'O pedido já foi excluído.', 409);
+    if (edit && order.storeRevision !== edit.revision) {
+      throw new AppException('ORDER_SYNC_CONFLICT', 'O pedido mudou. Atualize os itens antes de editar novamente.', 409);
+    }
+    try {
+      const command = await this.prisma.storeOrderSyncCommand.create({
+        data: {
+          tenantId, storeId: order.storeId, orderId: id, actorMembershipId: membershipId, kind,
+          ...(edit ? { expectedRevision: edit.revision, items: edit.items.map(({ productCode, colorCode, quantity }) => ({ productCode, colorCode, quantity })) } : {}),
+        },
+        select: { id: true, kind: true, completedAt: true, error: true },
+      });
+      this.realtime.emitToTenant(tenantId, 'store-order.updated', {});
+      return command;
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new AppException('ORDER_SYNC_PENDING', 'Já existe uma operação aguardando retorno da loja.', 409);
+      }
+      throw error;
+    }
   }
 
   async createManual(dto: CreateManualOrderDto) {
     const { tenantId, membershipId } = this.tenantContext.requireContext();
     const text = dto.orderText.trim();
     if (!text) throw new AppException('ORDER_TEXT_REQUIRED', 'Informe o texto do pedido.', 400);
-    const scope = await this.storeAccess.current();
+    const { scope, filter, canViewUberDeliveries } = await this.currentOrderAccess();
+    const uberDelivery = dto.uberDelivery ?? false;
+    this.assertUberDeliveryAccess(uberDelivery, canViewUberDeliveries);
     const [store, contact] = await Promise.all([
       this.prisma.store.findFirst({ where: { id: dto.storeId, tenantId, active: true, AND: [this.storeAccess.storeFilter(scope)] } }),
       this.prisma.contact.findFirst({ where: { id: dto.contactId, tenantId, AND: [this.storeAccess.contactFilter(scope)] } }),
@@ -354,6 +418,7 @@ export class StoreOrdersService {
           data: {
             tenantId, storeId: store.id, contactId: contact.id,
             externalOrderId, status: 'SEPARANDO',
+            uberDelivery,
             customerName: contact.name, orderText: text, approvedAt: new Date(),
           },
         });
@@ -365,22 +430,24 @@ export class StoreOrdersService {
       });
     } catch (error) {
       if (!(dto.requestId && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002')) throw error;
-      const existing = await this.prisma.storeOrder.findUnique({
-        where: { storeId_externalOrderId: { storeId: store.id, externalOrderId } },
+      const existing = await this.prisma.storeOrder.findFirst({
+        where: { tenantId, storeId: store.id, externalOrderId, AND: [filter] },
       });
-      if (!existing || existing.tenantId !== tenantId || existing.contactId !== contact.id || existing.orderText !== text) throw error;
+      if (!existing || existing.contactId !== contact.id || existing.orderText !== text || existing.uberDelivery !== uberDelivery) {
+        throw new AppException('ORDER_REQUEST_CONFLICT', 'Já existe um pedido com este identificador de envio.', 409);
+      }
       return existing;
     }
-    this.realtime.emitToTenant(tenantId, 'store-order.updated', { orderId: order.id });
+    this.realtime.emitToTenant(tenantId, 'store-order.updated', {});
     return order;
   }
 
   async updateStatus(id: string, status: StoreOrderStatus) {
     const { tenantId, membershipId } = this.tenantContext.requireContext();
-    const scope = await this.storeAccess.current();
+    const { filter } = await this.currentOrderAccess();
     const { order, contactId, instanceId } = await this.prisma.$transaction(async (tx) => {
       const found = await tx.storeOrder.findFirst({
-        where: { id, tenantId, AND: [this.storeAccess.storeOrderFilter(scope)] },
+        where: { id, tenantId, AND: [filter] },
         include: { store: true },
       });
       if (!found) throw new AppException('ORDER_NOT_FOUND', 'Pedido não encontrado.', 404);
@@ -391,7 +458,7 @@ export class StoreOrdersService {
       const enteringRoute = status === 'EM_ROTA' && found.status !== 'EM_ROTA';
       const delivered = status === 'ENTREGUE';
       const updated = await tx.storeOrder.updateMany({
-        where: { id, tenantId, status: found.status },
+        where: { id, tenantId, status: found.status, AND: [filter] },
         data: {
           status,
           ...(enteringRoute ? {
@@ -419,19 +486,19 @@ export class StoreOrdersService {
         instanceId: found.store.whatsappInstanceId,
       };
     });
-    this.realtime.emitToTenant(tenantId, 'store-order.updated', { orderId: id });
+    this.realtime.emitToTenant(tenantId, 'store-order.updated', {});
     const notification = await this.notifyOrderContact(id, status, contactId, instanceId);
     return { ...order, statusNotification: { ...notification, message: `Status atualizado. ${notification.message}` } };
   }
 
-  async updateContact(id: string, contactId: string) {
+  async updateContact(id: string, contactId: string, uberDelivery?: boolean) {
     const { tenantId } = this.tenantContext.requireContext();
-    const scope = await this.storeAccess.current();
-    const { order, changed, instanceId } = await this.prisma.$transaction(async (tx) => {
+    const { scope, filter, canViewUberDeliveries } = await this.currentOrderAccess();
+    const { order, contactChanged, deliveryChanged, instanceId } = await this.prisma.$transaction(async (tx) => {
       const [found, contact] = await Promise.all([
         tx.storeOrder.findFirst({
-          where: { id, tenantId, AND: [this.storeAccess.storeOrderFilter(scope)] },
-          select: { id: true, contactId: true, status: true, store: { select: { whatsappInstanceId: true } } },
+          where: { id, tenantId, AND: [filter] },
+          select: { contactId: true, status: true, uberDelivery: true, store: { select: { whatsappInstanceId: true } } },
         }),
         tx.contact.findFirst({
           where: { id: contactId, tenantId, AND: [this.storeAccess.contactFilter(scope)] },
@@ -440,11 +507,17 @@ export class StoreOrdersService {
       ]);
       if (!found) throw new AppException('ORDER_NOT_FOUND', 'Pedido não encontrado.', 404);
       if (!contact) throw new AppException('CONTACT_NOT_FOUND', 'Contato não encontrado.', 404);
-      const changed = found.contactId !== contact.id;
-      if (changed) {
+      if (found.status === 'EXCLUIDO') throw new AppException('ORDER_ALREADY_CANCELLED', 'O pedido já foi excluído.', 409);
+      this.assertUberDeliveryAccess(uberDelivery, canViewUberDeliveries);
+      const contactChanged = found.contactId !== contact.id;
+      const deliveryChanged = uberDelivery !== undefined && found.uberDelivery !== uberDelivery;
+      if (contactChanged || deliveryChanged) {
         const updated = await tx.storeOrder.updateMany({
-          where: { id, tenantId, contactId: found.contactId, status: found.status },
-          data: { contactId: contact.id, customerName: contact.name },
+          where: { id, tenantId, contactId: found.contactId, status: found.status, uberDelivery: found.uberDelivery },
+          data: {
+            ...(contactChanged ? { contactId: contact.id, customerName: contact.name } : {}),
+            ...(deliveryChanged ? { uberDelivery } : {}),
+          },
         });
         if (updated.count !== 1) {
           throw new AppException('ORDER_CONTACT_CONFLICT', 'O pedido foi alterado por outro usuário. Atualize e tente novamente.', 409);
@@ -452,19 +525,45 @@ export class StoreOrdersService {
       }
       return {
         order: await tx.storeOrder.findFirstOrThrow({
-          where: { id, tenantId },
+          where: { id, tenantId, ...(contactChanged || deliveryChanged ? {} : { AND: [filter] }) },
           include: { store: { select: { id: true, name: true, logoUpdatedAt: true } }, contact: { select: { id: true, name: true, address: true } } },
         }),
-        changed,
+        contactChanged,
+        deliveryChanged,
         instanceId: found.store.whatsappInstanceId,
       };
     });
-    if (changed) this.realtime.emitToTenant(tenantId, 'store-order.updated', { orderId: id });
-    const notification = changed ? await this.notifyOrderContact(id, order.status, contactId, instanceId) : null;
+    if (contactChanged || deliveryChanged) this.realtime.emitToTenant(tenantId, 'store-order.updated', {});
+    const notification = contactChanged ? await this.notifyOrderContact(id, order.status, contactId, instanceId) : null;
     const contactNotification = notification
       ? { ...notification, message: `Contato vinculado. ${notification.message}` }
-      : { status: 'SKIPPED' as const, message: 'Este contato já estava vinculado. Nenhum aviso foi reenviado.' };
+      : { status: 'SKIPPED' as const, message: deliveryChanged
+        ? 'Tipo de entrega atualizado.'
+        : 'Este contato já estava vinculado. Nenhum aviso foi reenviado.' };
     return { ...order, contactNotification };
+  }
+
+  private async currentOrderAccess() {
+    const { tenantId, membershipId, role } = this.tenantContext.requireContext();
+    const [scope, membership] = await Promise.all([
+      this.storeAccess.current(),
+      role === 'USER' ? this.prisma.tenantUser.findFirst({
+        where: { id: membershipId, tenantId, active: true },
+        select: { canViewUberDeliveries: true },
+      }) : null,
+    ]);
+    const canViewUberDeliveries = role !== 'USER' || membership?.canViewUberDeliveries === true;
+    const filter: Prisma.StoreOrderWhereInput = {
+      ...this.storeAccess.storeOrderFilter(scope),
+      ...(canViewUberDeliveries ? {} : { uberDelivery: false }),
+    };
+    return { scope, filter, canViewUberDeliveries };
+  }
+
+  private assertUberDeliveryAccess(uberDelivery: boolean | undefined, canViewUberDeliveries: boolean): void {
+    if (uberDelivery && !canViewUberDeliveries) {
+      throw new AppException('UBER_DELIVERY_FORBIDDEN', 'Você não tem permissão para marcar uma entrega pela Uber.', 403);
+    }
   }
 
   private async notifyOrderContact(
@@ -517,85 +616,6 @@ export class StoreOrdersService {
       };
       const reason = error instanceof AppException ? reasons[error.code] : undefined;
       return { status: 'FAILED', message: `O aviso não foi enviado. ${reason ?? 'Verifique o telefone do contato e a conexão do WhatsApp da loja.'}` };
-    }
-  }
-
-  async receiveApproved(storeId: string, authorization: string | undefined, dto: ApprovedOrderDto) {
-    const store = await this.prisma.store.findUnique({
-      where: { id: storeId },
-      select: { id: true, tenantId: true, active: true, integrationSecretHash: true },
-    });
-    const secret = extractWebhookSecret(authorization, undefined);
-    if (!store || !store.active || !store.integrationSecretHash || !secret ||
-      !webhookSecretMatches(secret, store.integrationSecretHash)) {
-      throw new AppException('STORE_UNAUTHORIZED', 'Credencial da loja inválida.', 401);
-    }
-    if (!(await this.modules.isEnabled(store.tenantId, MODULE_KEYS.DELIVERIES))) {
-      throw new ModuleDisabledError(MODULE_KEYS.DELIVERIES);
-    }
-
-    const externalOrderId = dto.externalOrderId.trim();
-    if (!externalOrderId) {
-      throw new AppException('ORDER_ID_REQUIRED', 'O ID do pedido é obrigatório.', 400);
-    }
-    const approvedAt = new Date(dto.approvedAt);
-    if (Number.isNaN(approvedAt.getTime())) {
-      throw new AppException('APPROVED_AT_INVALID', 'Data de aprovação inválida.', 400);
-    }
-
-    try {
-      const order = await this.prisma.$transaction(async (tx) => {
-        const created = await tx.storeOrder.create({
-          data: {
-            tenantId: store.tenantId,
-            storeId: store.id,
-            externalOrderId,
-            status: 'SEPARANDO',
-            approvedAt,
-            customerName: dto.customerName?.trim() || null,
-            orderText: dto.orderText?.trim() || null,
-            ...(dto.items ? { items: dto.items.map((item) => ({
-              productCode: item.productCode.trim(), description: item.description.trim(),
-              quantity: item.quantity, unitPrice: item.unitPrice, lineTotal: item.lineTotal,
-            })) } : {}),
-            ...(dto.totalAmount ? { totalAmount: dto.totalAmount } : {}),
-          },
-        });
-        await tx.storeOrderStatusChange.create({
-          data: {
-            tenantId: store.tenantId,
-            orderId: created.id,
-            status: created.status,
-            origin: 'STORE_APPROVAL',
-          },
-        });
-        return created;
-      });
-      this.realtime.emitToTenant(store.tenantId, 'store-order.updated', { orderId: order.id });
-      return { id: order.id, status: order.status, created: true };
-    } catch (error) {
-      if (!(error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002')) {
-        throw error;
-      }
-      const existing = await this.prisma.storeOrder.findUnique({
-        where: { storeId_externalOrderId: { storeId: store.id, externalOrderId } },
-        select: { id: true, tenantId: true, status: true },
-      });
-      if (!existing || existing.tenantId !== store.tenantId) throw error;
-      if (dto.items) {
-        const enriched = await this.prisma.storeOrder.updateMany({
-          where: { id: existing.id, tenantId: store.tenantId, items: { equals: Prisma.DbNull } },
-          data: {
-            items: dto.items.map((item) => ({
-              productCode: item.productCode.trim(), description: item.description.trim(),
-              quantity: item.quantity, unitPrice: item.unitPrice, lineTotal: item.lineTotal,
-            })),
-            ...(dto.totalAmount ? { totalAmount: dto.totalAmount } : {}),
-          },
-        });
-        if (enriched.count === 1) this.realtime.emitToTenant(store.tenantId, 'store-order.updated', { orderId: existing.id });
-      }
-      return { id: existing.id, status: existing.status, created: false };
     }
   }
 }

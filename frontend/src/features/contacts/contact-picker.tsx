@@ -76,13 +76,17 @@ export function ContactPicker({
           className="w-full justify-between font-normal"
           disabled={disabled}
         >
-          <span className={cn('truncate', !current && 'text-muted-foreground')}>
+          <span className={cn('min-w-0 flex-1 truncate text-left', !current && 'text-muted-foreground')}>
             {current ? contactLabel(current) : placeholder}
           </span>
           <ChevronsUpDown className="ml-2 size-4 shrink-0 text-muted-foreground" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="flex max-h-[var(--radix-popover-content-available-height)] w-[var(--radix-popover-trigger-width)] min-w-72 flex-col p-0">
+      <PopoverContent
+        align="start"
+        collisionPadding={12}
+        className="flex max-h-[var(--radix-popover-content-available-height)] w-[max(18rem,var(--radix-popover-trigger-width))] max-w-[var(--radix-popover-content-available-width)] flex-col p-0"
+      >
         <div className="shrink-0 border-b border-border p-2">
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />

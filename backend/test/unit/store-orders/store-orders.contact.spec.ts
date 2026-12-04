@@ -11,15 +11,16 @@ import { ContactPhoneRequiredError, WhatsAppInstanceNotConnectedError } from '..
 
 function harness(status: StoreOrderStatus = StoreOrderStatus.SEPARADO) {
   const order = {
-    id: 'order-1', tenantId: 'tenant-1', status, contactId: null as string | null,
+    id: 'order-1', tenantId: 'tenant-1', status, contactId: null as string | null, uberDelivery: false,
     store: { whatsappInstanceId: 'instance-1' as string | null, deliveryConfirmationMode: 'AUTOMATIC' },
   };
   const tx = {
     storeOrder: {
       findFirst: vi.fn().mockImplementation(async () => ({ ...order })),
-      updateMany: vi.fn().mockImplementation(async ({ data }: { data: { status?: StoreOrderStatus; contactId?: string } }) => {
+      updateMany: vi.fn().mockImplementation(async ({ data }: { data: { status?: StoreOrderStatus; contactId?: string; uberDelivery?: boolean } }) => {
         if (data.contactId) order.contactId = data.contactId;
         if (data.status) order.status = data.status;
+        if (data.uberDelivery !== undefined) order.uberDelivery = data.uberDelivery;
         return { count: 1 };
       }),
       findFirstOrThrow: vi.fn().mockImplementation(async () => ({
@@ -74,7 +75,7 @@ describe('StoreOrdersService.updateContact', () => {
       metadata: { storeOrderId: 'order-1', storeOrderStatus: status },
     });
     expect(tx.storeOrder.updateMany.mock.invocationCallOrder[0]).toBeLessThan(processing.sendStoredTextToConversation.mock.invocationCallOrder[0]);
-    expect(realtime.emitToTenant).toHaveBeenCalledWith('tenant-1', 'store-order.updated', { orderId: 'order-1' });
+    expect(realtime.emitToTenant).toHaveBeenCalledWith('tenant-1', 'store-order.updated', {});
   });
 
   it.each([StoreOrderStatus.PENDENTE_SEPARACAO, StoreOrderStatus.SEPARANDO, StoreOrderStatus.OBSERVACAO, StoreOrderStatus.ENTREGUE])(
@@ -97,6 +98,15 @@ describe('StoreOrdersService.updateContact', () => {
     expect(processing.sendStoredTextToConversation).toHaveBeenCalledOnce();
   });
 
+  it('saves the Uber flag with the contact and preserves it when a retry omits the flag', async () => {
+    const { service, processing } = harness();
+    const linked = await service.updateContact('order-1', 'contact-1', true);
+    expect(linked.uberDelivery).toBe(true);
+    expect((await service.updateContact('order-1', 'contact-1')).uberDelivery).toBe(true);
+    expect((await service.updateContact('order-1', 'contact-1', false)).uberDelivery).toBe(false);
+    expect(processing.sendStoredTextToConversation).toHaveBeenCalledOnce();
+  });
+
   it('rejects a concurrent contact or status change before sending', async () => {
     const { service, processing, tx } = harness();
     tx.storeOrder.updateMany.mockResolvedValue({ count: 0 });
@@ -114,7 +124,7 @@ describe('StoreOrdersService.updateContact', () => {
       where: { id: 'contact-1', tenantId: 'tenant-1', AND: [{ stores: { some: { storeId: { in: ['store-1'] } } } }] },
     }));
     expect(tx.storeOrder.updateMany).toHaveBeenCalledWith({
-      where: { id: 'order-1', tenantId: 'tenant-1', contactId: null, status: 'SEPARADO' },
+      where: { id: 'order-1', tenantId: 'tenant-1', contactId: null, status: 'SEPARADO', uberDelivery: false },
       data: { contactId: 'contact-1', customerName: 'Ana' },
     });
   });

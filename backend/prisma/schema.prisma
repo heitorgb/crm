@@ -222,6 +222,13 @@ enum StoreOrderStatus {
   EM_ROTA
   OBSERVACAO
   ENTREGUE
+  EXCLUIDO
+}
+
+enum StoreOrderCommandKind {
+  REFRESH
+  EDIT_QUANTITIES
+  CANCEL
 }
 
 enum DeliveryConfirmationMode {
@@ -314,6 +321,7 @@ model TenantUser {
   role                   Role
   active                 Boolean  @default(true)
   moduleAccessRestricted Boolean  @default(false) @map("module_access_restricted")
+  canViewUberDeliveries   Boolean  @default(true) @map("can_view_uber_deliveries")
   createdAt              DateTime @default(now()) @map("created_at")
   updatedAt              DateTime @updatedAt @map("updated_at")
 
@@ -511,7 +519,9 @@ model StoreOrder {
   orderText                  String?                     @map("order_text")
   items                      Json?
   totalAmount                Decimal?                    @map("total_amount") @db.Decimal(14, 4)
+  storeRevision              Int?                        @map("store_revision")
   status                     StoreOrderStatus            @default(PENDENTE_SEPARACAO)
+  uberDelivery               Boolean                     @default(false) @map("uber_delivery")
   deliveryConfirmationMode   DeliveryConfirmationMode?   @map("delivery_confirmation_mode")
   deliveryConfirmationSource DeliveryConfirmationSource? @map("delivery_confirmation_source")
   enteredRouteAt             DateTime?                   @map("entered_route_at")
@@ -527,13 +537,35 @@ model StoreOrder {
   contact       Contact?                 @relation(fields: [tenantId, contactId], references: [tenantId, id], onDelete: Restrict)
   statusChanges StoreOrderStatusChange[]
   whatsappReminders StoreOrderWhatsAppReminder[]
+  syncCommands  StoreOrderSyncCommand[]
 
   @@unique([tenantId, id])
+  @@unique([tenantId, storeId, id])
   @@unique([storeId, externalOrderId])
   @@index([tenantId, storeId, status])
   @@index([tenantId, status, deliveryDueAt])
   @@index([tenantId, contactId])
   @@map("store_orders")
+}
+
+model StoreOrderSyncCommand {
+  id                String                @id @default(uuid()) @db.Uuid
+  tenantId          String                @map("tenant_id") @db.Uuid
+  storeId           String                @map("store_id") @db.Uuid
+  orderId           String                @map("order_id") @db.Uuid
+  actorMembershipId String                @map("actor_membership_id") @db.Uuid
+  kind              StoreOrderCommandKind
+  expectedRevision  Int?                  @map("expected_revision")
+  items             Json?
+  error             String?
+  createdAt         DateTime              @default(now()) @map("created_at")
+  completedAt       DateTime?             @map("completed_at")
+
+  order StoreOrder @relation(fields: [tenantId, storeId, orderId], references: [tenantId, storeId, id], onDelete: Cascade)
+
+  @@index([tenantId, storeId, completedAt, createdAt])
+  @@index([tenantId, storeId, orderId, createdAt], map: "store_order_sync_commands_tenant_id_store_id_order_id_crea_idx")
+  @@map("store_order_sync_commands")
 }
 
 model StoreOrderWhatsAppReminder {

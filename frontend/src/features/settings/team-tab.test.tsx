@@ -15,8 +15,8 @@ vi.mock('./member-form', () => ({ MemberForm: () => null }));
 import { TeamTab } from './team-tab';
 
 const members = [
-  { id: 'member-admin', userId: 'u-1', name: 'Dona', email: 'dona@x.com', avatarUrl: null, role: 'OWNER', active: true, storeIds: [], moduleAccessRestricted: false, moduleKeys: [] },
-  { id: 'member-clerk', userId: 'u-2', name: 'Caio', email: 'caio@x.com', avatarUrl: null, role: 'USER', active: true, storeIds: [], moduleAccessRestricted: false, moduleKeys: [] },
+  { id: 'member-admin', userId: 'u-1', name: 'Dona', email: 'dona@x.com', avatarUrl: null, role: 'OWNER', active: true, storeIds: [], moduleAccessRestricted: false, moduleKeys: [], canViewUberDeliveries: true },
+  { id: 'member-clerk', userId: 'u-2', name: 'Caio', email: 'caio@x.com', avatarUrl: null, role: 'USER', active: true, storeIds: [], moduleAccessRestricted: false, moduleKeys: [], canViewUberDeliveries: true },
 ];
 const stores = [{ id: 'store-1', name: 'JP Peças' }, { id: 'store-2', name: 'Loja Centro' }];
 const grantableModules = [{ key: 'attendance', name: 'Atendimento' }, { key: 'deliveries', name: 'Entregas' }];
@@ -89,6 +89,22 @@ describe('TeamTab store access', () => {
       method: 'PATCH', body: { moduleKeys: [], moduleAccessRestricted: true },
     }));
     expect((await screen.findAllByText('Sem módulos liberados')).length).toBeGreaterThan(0);
+  });
+
+  it('can turn off Uber deliveries while the user inherits all modules', async () => {
+    renderTab();
+    const dialog = await openPermissions();
+    const permission = dialog.getByRole<HTMLInputElement>('checkbox', { name: 'Visualizar entregas da Uber' });
+    expect(permission.checked).toBe(true);
+    fireEvent.click(permission);
+    fireEvent.click(dialog.getByRole('button', { name: 'Salvar' }));
+
+    await waitFor(() => expect(mocks.request).toHaveBeenCalledWith('/members/member-clerk', {
+      method: 'PATCH', body: { moduleKeys: [], moduleAccessRestricted: false, canViewUberDeliveries: false },
+    }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const reopened = await openPermissions();
+    expect(reopened.getByRole<HTMLInputElement>('checkbox', { name: 'Visualizar entregas da Uber' }).checked).toBe(false);
   });
 
   it('restores the organization default for a restricted user', async () => {

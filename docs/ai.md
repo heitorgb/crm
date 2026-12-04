@@ -47,7 +47,7 @@ Credenciais existentes nunca são exibidas; deixar o campo vazio mantém a crede
 exige confirmação explícita no diálogo da sub-aba Credenciais. Alterações ainda não salvas são
 preservadas ao alternar entre as sub-abas.
 
-Leitura disponível para todos os membros; escrita e teste restritos a `OWNER`/`ADMIN`.
+A aba IA, os catálogos, a leitura das configurações, a escrita e os testes de conexão são exclusivos de `OWNER` e `ADMIN`. O menu e o acesso direto seguem essa regra. Os recursos de atendimento e CRM consultam `/api/ai/availability` e `/api/ai/transcription/availability`, que devolvem somente `enabled` e `available` para membros autenticados da organização.
 
 ## Modelos recomendados
 
@@ -233,13 +233,15 @@ e mantendo a última escrita consistente.
 
 | Método | Rota                | Papéis            | Descrição                                      |
 | ------ | ------------------- | ----------------- | ---------------------------------------------- |
-| GET    | `/api/ai/catalog`   | membros           | Provedores, modelos e níveis de formalidade    |
-| GET    | `/api/ai/settings`  | membros           | Estado da configuração, sem segredos           |
+| GET    | `/api/ai/catalog`   | `OWNER`, `ADMIN`           | Provedores, modelos e níveis de formalidade    |
+| GET    | `/api/ai/settings`  | `OWNER`, `ADMIN` | Estado da configuração, sem segredos           |
+| GET    | `/api/ai/availability` | membros | Disponibilidade operacional de IA |
+| GET    | `/api/ai/transcription/availability` | membros | Disponibilidade operacional de transcrição |
 | PUT    | `/api/ai/settings`  | `OWNER`, `ADMIN`  | Cria/atualiza a configuração do tenant         |
 | PUT    | `/api/ai/credentials/:provider` | `OWNER`, `ADMIN` | Salva ou remove a credencial de um provedor sem alterar a configuração ativa |
 | POST   | `/api/ai/test`      | `OWNER`, `ADMIN`  | Testa a conexão com as credenciais informadas  |
-| GET    | `/api/ai/transcription/catalog` | membros | Provedores, suporte e modelos de STT        |
-| GET    | `/api/ai/transcription/settings` | membros | Estado da transcrição, sem segredos        |
+| GET    | `/api/ai/transcription/catalog` | `OWNER`, `ADMIN` | Provedores, suporte e modelos de STT        |
+| GET    | `/api/ai/transcription/settings` | `OWNER`, `ADMIN` | Estado da transcrição, sem segredos        |
 | PUT    | `/api/ai/transcription/settings` | `OWNER`, `ADMIN` | Salva a configuração de transcrição |
 | POST   | `/api/ai/transcription/test` | `OWNER`, `ADMIN` | Valida credencial e modelo de STT    |
 | POST   | `/api/ai/transcription/messages/:conversationId/:messageId/retry` | membros | Reprocessa falha recuperável |

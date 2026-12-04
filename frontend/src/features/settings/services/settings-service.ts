@@ -12,6 +12,8 @@ export const settingsService = {
   renameOrganization: (input: { name: string }) =>
     apiRequest<Organization>('/tenants/current', { method: 'PATCH', body: input }),
 
+  memberOptions: () => apiRequest<Array<{ id: string; name: string }>>('/members/options'),
+
   listMembers: () => apiRequest<Member[]>('/members'),
 
   createMember: (input: CreateMemberInput) =>

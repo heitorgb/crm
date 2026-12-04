@@ -19,7 +19,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
-import { useWhatsAppInstances } from '@/features/whatsapp/queries';
+import { useWhatsAppChannels } from '@/features/whatsapp/queries';
 import { ApiError } from '@/lib/api-client';
 import type { WebhookIntegration, WebhookIntegrationWithSecret } from '@/types/webhooks';
 import { useCreateWebhook, useUpdateWebhook, useWebhookGroups } from './queries';
@@ -34,7 +34,7 @@ interface WebhookFormProps {
 }
 
 export function WebhookForm({ open, onOpenChange, webhook, onCreatedWithSecret }: WebhookFormProps) {
-  const instances = useWhatsAppInstances({ perPage: 100, active: true });
+  const instances = useWhatsAppChannels({ perPage: 100, active: true });
   const createWebhook = useCreateWebhook();
   const updateWebhook = useUpdateWebhook();
 
@@ -154,7 +154,7 @@ export function WebhookForm({ open, onOpenChange, webhook, onCreatedWithSecret }
               <SelectContent>
                 {instanceOptions.map((instance) => (
                   <SelectItem key={instance.id} value={instance.id}>
-                    {instance.name} · {instance.instanceName}
+                    {instance.name}
                   </SelectItem>
                 ))}
               </SelectContent>

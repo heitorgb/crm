@@ -18,14 +18,14 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import type { Member } from '@/types/settings';
+import type { MemberOption } from '@/types/settings';
 import type { SalesRecommendation } from '@/types/ai';
 
 interface SalesFollowUpDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   recommendation: SalesRecommendation | null;
-  members: Member[];
+  members: MemberOption[];
   defaultOwnerId: string | null;
   pending: boolean;
   error: string | null;
@@ -104,7 +104,6 @@ export function SalesFollowUpDialog({
                 <SelectContent>
                   <SelectItem value="none">Sem responsável</SelectItem>
                   {members
-                    .filter((member) => member.active)
                     .map((member) => (
                       <SelectItem key={member.id} value={member.id}>
                         {member.name}

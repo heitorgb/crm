@@ -6,7 +6,7 @@ import { useThemeStore } from '@/stores/theme-store';
 import { AttendanceMobileOptions } from './attendance-mobile-options';
 
 vi.mock('@/features/whatsapp/queries', () => ({
-  useWhatsAppInstances: () => ({ data: { data: [] } }),
+  useWhatsAppChannels: () => ({ data: { data: [] } }),
 }));
 
 beforeEach(() => {

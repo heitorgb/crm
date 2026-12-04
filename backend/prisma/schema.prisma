@@ -568,17 +568,23 @@ model StoreOrderSyncCommand {
   @@map("store_order_sync_commands")
 }
 
+enum StoreOrderWhatsAppReminderKind {
+  OVERDUE
+  NEW_ORDER
+}
+
 model StoreOrderWhatsAppReminder {
-  tenantId      String    @map("tenant_id") @db.Uuid
-  orderId       String    @map("order_id") @db.Uuid
+  tenantId      String                      @map("tenant_id") @db.Uuid
+  orderId       String                      @map("order_id") @db.Uuid
   recipient     String
-  attempts      Int       @default(0)
-  nextAttemptAt DateTime? @map("next_attempt_at")
-  sentAt        DateTime? @map("sent_at")
+  kind          StoreOrderWhatsAppReminderKind @default(OVERDUE)
+  attempts      Int                         @default(0)
+  nextAttemptAt DateTime?                   @map("next_attempt_at")
+  sentAt        DateTime?                   @map("sent_at")
 
   order StoreOrder @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Cascade)
 
-  @@id([tenantId, orderId, recipient])
+  @@id([tenantId, orderId, recipient, kind])
   @@map("store_order_whatsapp_reminders")
 }
 

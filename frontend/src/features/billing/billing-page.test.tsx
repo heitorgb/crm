@@ -60,7 +60,7 @@ vi.mock('@/features/contacts/queries', () => ({
 }));
 
 vi.mock('@/features/whatsapp/queries', () => ({
-  useWhatsAppInstances: () => ({ data: { data: [] } }),
+  useWhatsAppChannels: () => ({ data: { data: [] } }),
 }));
 
 vi.mock('@/features/modules/queries', () => ({

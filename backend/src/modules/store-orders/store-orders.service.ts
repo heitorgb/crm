@@ -18,6 +18,7 @@ import { ConversationProcessingService } from '../conversations/conversation-pro
 import { ConversationsService } from '../conversations/conversations.service.js';
 import { StoreAccessService } from '../store-access/store-access.service.js';
 import { EvolutionClient } from '../whatsapp/evolution/evolution.client.js';
+import { queueNewOrderWhatsAppNotice } from './store-order-whatsapp-reminder.service.js';
 import { STORE_ORDERS_PAGE_SIZE, type CreateManualOrderDto, type CreateStoreDto, type EditOrderQuantitiesDto, type ListStoreOrdersDto, type UpdateStoreDto } from './store-orders.dto.js';
 
 const STATUS_MESSAGES: Partial<Record<StoreOrderStatus, string>> = {
@@ -426,6 +427,7 @@ export class StoreOrdersService {
           data: { tenantId, orderId: order.id, status: 'SEPARANDO',
             actorMembershipId: membershipId, origin: 'CRM_MANUAL' },
         });
+        await queueNewOrderWhatsAppNotice(tx, store, order);
         return order;
       });
     } catch (error) {
@@ -584,23 +586,22 @@ export class StoreOrdersService {
       this.logger.warn('store-order.status-message.failed', { orderId, status, code: 'STORE_WHATSAPP_REQUIRED' });
       return { status: 'FAILED', message: 'O aviso não foi enviado: configure o WhatsApp da loja em Configurações > Lojas.' };
     }
-    const member = this.tenantContext.requireContext();
+    const { tenantId } = this.tenantContext.requireContext();
     try {
-      if (!(await this.modules.isEnabled(member.tenantId, MODULE_KEYS.ATTENDANCE)) ||
-        !(await this.modules.isAllowedForMember(member, MODULE_KEYS.ATTENDANCE))) {
+      if (!(await this.modules.isEnabled(tenantId, MODULE_KEYS.ATTENDANCE))) {
         this.logger.warn('store-order.status-message.failed', { orderId, status, code: 'ATTENDANCE_UNAVAILABLE' });
-        return { status: 'FAILED', message: 'O aviso não foi enviado: o módulo Atendimento não está disponível para este usuário ou organização.' };
+        return { status: 'FAILED', message: 'O aviso não foi enviado: os avisos de status por WhatsApp estão indisponíveis nesta organização.' };
       }
       const conversation = await this.conversations.startFromContact({ contactId, whatsappInstanceId: instanceId });
       const sent = await this.processing.sendStoredTextToConversation({
-        tenantId: member.tenantId,
+        tenantId,
         conversationId: conversation.id,
         text,
         metadata: { storeOrderId: orderId, storeOrderStatus: status },
       });
       if (sent.status !== MessageStatus.SENT) {
         this.logger.warn('store-order.status-message.failed', { orderId, status, messageId: sent.messageId, code: sent.errorCode });
-        return { status: 'FAILED', message: 'O aviso não foi enviado. Verifique a mensagem no Atendimento antes de tentar novamente.' };
+        return { status: 'FAILED', message: 'O aviso não foi enviado. Peça a um responsável para verificar o envio pelo WhatsApp da loja.' };
       }
       this.logger.log('store-order.status-message.sent', { orderId, status, messageId: sent.messageId });
       return { status: 'SENT', message: 'Aviso do status atual enviado ao WhatsApp.' };

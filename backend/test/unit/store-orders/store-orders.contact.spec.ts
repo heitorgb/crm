@@ -36,7 +36,7 @@ function harness(status: StoreOrderStatus = StoreOrderStatus.SEPARADO) {
     requireContext: () => ({ tenantId: 'tenant-1', membershipId: 'member-1', userId: 'user-1', role: 'OWNER' }),
   };
   const realtime = { emitToTenant: vi.fn() };
-  const modules = { isEnabled: vi.fn().mockResolvedValue(true), isAllowedForMember: vi.fn().mockResolvedValue(true) };
+  const modules = { isEnabled: vi.fn().mockResolvedValue(true) };
   const conversations = { startFromContact: vi.fn().mockResolvedValue({ id: 'conversation-1' }) };
   const processing = { sendStoredTextToConversation: vi.fn().mockResolvedValue({ messageId: 'message-1', status: MessageStatus.SENT }) };
   const storeAccess = {
@@ -149,10 +149,9 @@ describe('StoreOrdersService.updateContact', () => {
     expect(processing.sendStoredTextToConversation).not.toHaveBeenCalled();
   });
 
-  it.each(['organization', 'member'])('does not send when attendance is disabled for the %s', async (scope) => {
+  it('does not send when attendance is disabled for the organization', async () => {
     const { service, modules, processing } = harness();
-    if (scope === 'organization') modules.isEnabled.mockResolvedValue(false);
-    else modules.isAllowedForMember.mockResolvedValue(false);
+    modules.isEnabled.mockResolvedValue(false);
     const result = await service.updateContact('order-1', 'contact-1');
     expect(result.contactId).toBe('contact-1');
     expect(result.contactNotification.status).toBe('FAILED');

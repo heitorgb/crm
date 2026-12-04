@@ -12,6 +12,8 @@ import {
 } from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
 import { Roles } from '../auth/decorators/auth.decorators.js';
+import { RequireModule } from '../modules/require-module.decorator.js';
+import { MODULE_KEYS } from '../modules/modules.constants.js';
 import { CreateMemberDto, UpdateMemberDto } from './dto/member.dto.js';
 import { MembershipsService } from './memberships.service.js';
 
@@ -19,9 +21,16 @@ import { MembershipsService } from './memberships.service.js';
 export class MembersController {
   constructor(private readonly memberships: MembershipsService) {}
 
+  @Roles('OWNER', 'ADMIN')
   @Get()
   list() {
     return this.memberships.listMembersWithUsers();
+  }
+
+  @RequireModule(MODULE_KEYS.CRM)
+  @Get('options')
+  options() {
+    return this.memberships.listMemberOptions();
   }
 
   @Get(':id/avatar')

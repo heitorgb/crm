@@ -1,25 +1,25 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Info, Loader2, X } from 'lucide-react';
 import { HistorySyncProgress } from '@/features/whatsapp/history-sync-progress';
-import type { WhatsAppInstance } from '@/types/whatsapp';
+import type { WhatsAppChannel } from '@/types/whatsapp';
 import { formatHistorySyncUpdatedAt, isHistorySyncStale } from './history-sync-utils';
 
 const COMPLETION_NOTICE_MS = 12_000;
 const RECENT_COMPLETION_MS = 2 * 60 * 1000;
 
 interface HistorySyncBannerProps {
-  instances: WhatsAppInstance[];
+  instances: WhatsAppChannel[];
   selectedInstanceId: string;
 }
 
-function instanceLabel(instances: WhatsAppInstance[]): string {
+function instanceLabel(instances: WhatsAppChannel[]): string {
   if (instances.length === 1) {
     return instances[0].name;
   }
   return `${instances.length} instâncias`;
 }
 
-function syncMeta(instance: WhatsAppInstance): string | null {
+function syncMeta(instance: WhatsAppChannel): string | null {
   const parts: string[] = [];
   if (instance.historySync.chunks !== null && instance.historySync.chunks > 0) {
     parts.push(

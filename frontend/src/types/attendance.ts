@@ -48,6 +48,7 @@ export interface WhatsAppInstance {
 }
 
 export interface ConversationLastMessage {
+  type?: MessageType;
   content: string | null;
   direction: MessageDirection;
   status?: MessageStatus;

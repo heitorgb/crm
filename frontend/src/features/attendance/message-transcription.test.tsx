@@ -15,7 +15,7 @@ vi.mock('./queries', () => ({
 }));
 
 vi.mock('@/features/ai/queries', () => ({
-  useTranscriptionSettings: () => ({ data: { enabled: settingsState.enabled } }),
+  useTranscriptionAvailability: () => ({ data: { enabled: settingsState.enabled } }),
 }));
 
 import { MessageTranscription as MessageTranscriptionBlock } from './message-transcription';

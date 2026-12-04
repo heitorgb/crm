@@ -23,16 +23,24 @@ export class WhatsAppInstancesController {
   constructor(private readonly instances: WhatsAppInstancesService) {}
 
   @Get()
+  @Roles('OWNER', 'ADMIN')
   list(@Query() query: ListWhatsAppInstancesQueryDto) {
     return this.instances.list(query);
   }
 
   @Get('quota')
+  @Roles('OWNER', 'ADMIN')
   quota() {
     return this.instances.getQuota();
   }
 
+  @Get('channels')
+  channels(@Query() query: ListWhatsAppInstancesQueryDto) {
+    return this.instances.listChannels(query);
+  }
+
   @Get(':id')
+  @Roles('OWNER', 'ADMIN')
   findOne(@Param('id', ParseUUIDPipe) id: string) {
     return this.instances.findOne(id);
   }

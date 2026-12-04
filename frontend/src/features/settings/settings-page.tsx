@@ -51,7 +51,9 @@ export function SettingsPage() {
 
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get('tab');
-  const activeTab: SettingsTab = isSettingsTab(tabParam) && (tabParam !== 'stores' || deliveriesEnabled) ? tabParam : 'organization';
+  const activeTab: SettingsTab = isSettingsTab(tabParam)
+    && (tabParam !== 'stores' || deliveriesEnabled)
+    && (canManage || (tabParam !== 'team' && tabParam !== 'whatsapp' && tabParam !== 'ai')) ? tabParam : 'organization';
 
   const handleTabChange = (value: string): void => {
     if (!isSettingsTab(value)) return;
@@ -62,7 +64,7 @@ export function SettingsPage() {
     <div className="space-y-5">
       <PageHeader
         title="Configurações"
-        description="Organização, equipe, lojas, aparência, WhatsApp, menu personalizado e IA."
+        description={canManage ? 'Organização, equipe, lojas, aparência, WhatsApp, menu personalizado e IA.' : 'Preferências e configurações da organização.'}
       />
 
       <Tabs value={activeTab} onValueChange={handleTabChange}>
@@ -71,10 +73,10 @@ export function SettingsPage() {
             <Building2 />
             Organização
           </TabsTrigger>
-          <TabsTrigger value="team">
+          {canManage && <TabsTrigger value="team">
             <Users />
             Equipe
-          </TabsTrigger>
+          </TabsTrigger>}
           <TabsTrigger value="appearance">
             <Palette />
             Aparência
@@ -87,10 +89,10 @@ export function SettingsPage() {
             <Bell />
             Notificações
           </TabsTrigger>
-          <TabsTrigger value="whatsapp">
+          {canManage && <TabsTrigger value="whatsapp">
             <Smartphone />
             WhatsApp
-          </TabsTrigger>
+          </TabsTrigger>}
           {deliveriesEnabled && <TabsTrigger value="stores">
             <Store />
             Lojas
@@ -99,18 +101,18 @@ export function SettingsPage() {
             <Menu />
             Menu Personalizado
           </TabsTrigger>
-          <TabsTrigger value="ai">
+          {canManage && <TabsTrigger value="ai">
             <Sparkles />
             IA
-          </TabsTrigger>
+          </TabsTrigger>}
         </TabsList>
 
         <TabsContent value="organization">
           <OrganizationTab canManage={canManage} />
         </TabsContent>
-        <TabsContent value="team">
+        {canManage && <TabsContent value="team">
           <TeamTab canManage={canManage} />
-        </TabsContent>
+        </TabsContent>}
         <TabsContent value="appearance">
           <AppearanceTab />
         </TabsContent>
@@ -120,18 +122,18 @@ export function SettingsPage() {
         <TabsContent value="notifications">
           <NotificationsTab />
         </TabsContent>
-        <TabsContent value="whatsapp">
+        {canManage && <TabsContent value="whatsapp">
           <WhatsAppTab />
-        </TabsContent>
+        </TabsContent>}
         {deliveriesEnabled && <TabsContent value="stores">
           <StoresSettingsTab canManage={canManage} />
         </TabsContent>}
         <TabsContent value="menu">
           <CustomMenuTab canManage={canManage} />
         </TabsContent>
-        <TabsContent value="ai">
+        {canManage && <TabsContent value="ai">
           <AiSettingsTab canManage={canManage} />
-        </TabsContent>
+        </TabsContent>}
       </Tabs>
     </div>
   );

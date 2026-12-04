@@ -148,6 +148,21 @@ membro `USER` da organização pode abrir e usar.
   listagem, contadores, histórico, acesso direto e lembretes de separação no app.
   A API de membros expõe a opção como `canViewUberDeliveries`.
 
+## Acesso às configurações administrativas
+
+Somente `OWNER` e `ADMIN` acessam **Configurações → Equipe**, **Configurações → WhatsApp** e **Configurações → IA**.
+O menu e as abas seguem essa regra, inclusive no celular. Links diretos de membros `USER`
+abrem a seção Organização. A API exige esses papéis para consultar a equipe (`GET /api/members`)
+e para listar instâncias, consultar quota ou abrir uma instância (`GET /api/whatsapp/instances`,
+`GET /api/whatsapp/instances/quota`, `GET /api/whatsapp/instances/:id`). As operações de
+cadastro, edição, conexão e exclusão também exigem administrador.
+
+Os seletores de responsável do CRM consultam `GET /api/members/options`, protegido pelo módulo
+CRM, que devolve somente identificador e nome de membros ativos da organização. Os seletores de
+canal consultam `GET /api/whatsapp/instances/channels`, com o escopo de lojas do usuário e os
+campos operacionais de nome, telefone, conexão e progresso de sincronização. O atendimento usa
+esses dados para escolher um canal e acompanhar a importação das conversas.
+
 ## Cache e consistência
 
 Não há camada de cache de permissões/navegação no backend: a leitura é sempre do PostgreSQL. No

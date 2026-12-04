@@ -11,11 +11,24 @@ export const whatsappKeys = {
 
 export function useWhatsAppInstances(
   params: ListWhatsAppInstancesParams = {},
-  options: { refetchInterval?: number | false } = {},
+  options: { refetchInterval?: number | false; enabled?: boolean } = {},
 ) {
   return useQuery({
     queryKey: whatsappKeys.list(params),
     queryFn: () => whatsappService.list(params),
+    placeholderData: (previous) => previous,
+    refetchInterval: options.refetchInterval,
+    enabled: options.enabled,
+  });
+}
+
+export function useWhatsAppChannels(
+  params: ListWhatsAppInstancesParams = {},
+  options: { refetchInterval?: number | false } = {},
+) {
+  return useQuery({
+    queryKey: [...whatsappKeys.all, 'channels', params],
+    queryFn: () => whatsappService.channels(params),
     placeholderData: (previous) => previous,
     refetchInterval: options.refetchInterval,
   });

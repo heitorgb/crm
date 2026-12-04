@@ -265,6 +265,56 @@ describe('Store order approval (integration)', () => {
     }
   });
 
+  it('sends delivery notices for a member who can only use Deliveries', async () => {
+    const member = await seedMember(app, prisma, ownerA.tenantId, { name: 'Separador' });
+    const evolution = app.get(EvolutionClient);
+    const configured = vi.spyOn(evolution, 'configured', 'get').mockReturnValue(true);
+    const send = vi.spyOn(evolution, 'sendText').mockImplementation(async () => ({ externalMessageId: randomUUID(), raw: {} }));
+    try {
+      const store = await createStore(ownerA);
+      const granted = await app.inject({ method: 'PATCH', url: `/api/members/${member.membershipId}`,
+        headers: authHeaders(ownerA), payload: { storeIds: [store.id], moduleKeys: ['deliveries'] } });
+      expect(granted.statusCode).toBe(200);
+      const instance = await prisma.whatsAppInstance.create({ data: {
+        tenantId: ownerA.tenantId, name: 'WhatsApp loja', instanceName: `delivery-only-${randomUUID()}`, status: 'CONNECTED',
+      } });
+      await prisma.store.update({ where: { id: store.id }, data: { whatsappInstanceId: instance.id } });
+      const phone = '5511912345678';
+      const contact = await prisma.contact.create({ data: { tenantId: ownerA.tenantId, name: 'Contato do pedido', phone } });
+      const approved = await approve(store.id, store.secret);
+      expect(approved.statusCode).toBe(200);
+      const id = approved.json().id as string;
+      const linked = await app.inject({ method: 'PATCH', url: `/api/store-orders/${id}/contact`,
+        headers: authHeaders(ownerA), payload: { contactId: contact.id } });
+      expect(linked.statusCode).toBe(200);
+
+      const headers = authHeaders(member);
+      const available = await app.inject({ method: 'GET', url: '/api/modules/enabled', headers });
+      expect(available.statusCode).toBe(200);
+      expect(available.json()).toEqual({ modules: ['deliveries'] });
+      for (const status of ['SEPARADO', 'EM_ROTA']) {
+        const moved = await app.inject({ method: 'PATCH', url: `/api/store-orders/${id}/status`, headers, payload: { status } });
+        expect(moved.statusCode).toBe(200);
+        expect(moved.json()).toMatchObject({ status, statusNotification: { status: 'SENT' } });
+      }
+      expect(send.mock.calls.map(([instanceName, destination, text]) => [instanceName, destination, text])).toEqual([
+        [instance.instanceName, expect.stringContaining(phone), expect.stringContaining('separado e pronto')],
+        [instance.instanceName, expect.stringContaining(phone), expect.stringContaining('saiu para entrega')],
+      ]);
+      const conversation = await prisma.conversation.findFirstOrThrow({
+        where: { tenantId: ownerA.tenantId, whatsappInstanceId: instance.id, contactId: contact.id },
+      });
+      expect(await prisma.message.count({ where: { tenantId: ownerA.tenantId, conversationId: conversation.id, status: 'SENT' } })).toBe(2);
+      const access = await app.inject({ method: 'GET', url: `/api/conversations/${conversation.id}`, headers });
+      expect(access.statusCode).toBe(403);
+      expect(access.json().code).toBe('MODULE_FORBIDDEN');
+    } finally {
+      configured.mockRestore();
+      send.mockRestore();
+      await prisma.user.delete({ where: { id: member.userId } });
+    }
+  });
+
   it('blocks delivery operations for a disabled organization without affecting another', async () => {
     const a = await createStore(ownerA);
     const b = await createStore(ownerB);
@@ -920,7 +970,19 @@ describe('Store order approval (integration)', () => {
       expect((await prisma.storeOrder.findUniqueOrThrow({ where: { id: order.id, tenantId: ownerA.tenantId } })).separationReminderSentAt).toBeNull();
       expect(send).toHaveBeenCalledExactlyOnceWith(
         instance.instanceName, recipient,
-        '📦 *PEDIDOS AGUARDANDO SEPARAÇÃO*\nLoja teste · 1 pedido\n\n📋 Pedido #123\n⏱️ há 59 minutos',
+        [
+          '📦 *NOVOS PEDIDOS PARA SEPARAÇÃO*',
+          'Loja teste · 1 pedido',
+          '',
+          '📋 Cliente do manual',
+          'Pedido criado manualmente',
+          '',
+          '📦 *PEDIDOS AGUARDANDO SEPARAÇÃO*',
+          'Loja teste · 1 pedido',
+          '',
+          '📋 Pedido #123',
+          '⏱️ há 59 minutos',
+        ].join('\n'),
         undefined, { linkPreview: false },
       );
 
@@ -940,6 +1002,61 @@ describe('Store order approval (integration)', () => {
         ].join('\n'),
         undefined, { linkPreview: false },
       );
+    } finally {
+      send.mockRestore();
+      configured.mockRestore();
+    }
+  });
+
+  it('batches new orders per recipient and ignores replays, bulk status changes and expired new notices', async () => {
+    const evolution = app.get(EvolutionClient);
+    const configured = vi.spyOn(evolution, 'configured', 'get').mockReturnValue(true);
+    const send = vi.spyOn(evolution, 'sendText').mockResolvedValue({ externalMessageId: 'notice', raw: {} });
+
+    try {
+      const store = await createStore(ownerA);
+      const instance = await prisma.whatsAppInstance.create({ data: {
+        tenantId: ownerA.tenantId, name: 'WhatsApp loja', instanceName: `new-orders-${randomUUID()}`, status: 'CONNECTED',
+      } });
+      const recipients = ['5511912345678', '5521912345678'];
+      const firstApproval = new Date(Date.now() - 3 * 60_000);
+      expect((await approve(store.id, store.secret, 'created-before-configuration', firstApproval.toISOString())).statusCode).toBe(200);
+      await prisma.store.update({ where: { tenantId: ownerA.tenantId, id: store.id }, data: {
+        whatsappInstanceId: instance.id, separationReminderMinutes: 5, separationReminderWhatsAppRecipients: recipients,
+      } });
+      const approveNew = (id: string) => approve(store.id, store.secret, id, firstApproval.toISOString());
+      const expired = await approveNew('missed-the-new-window');
+      expect(expired.statusCode).toBe(200);
+      const approvedAt = new Date().toISOString();
+      const responses = await Promise.all(['new-1', 'new-2', 'new-3', 'new-4'].map((id) => approve(store.id, store.secret, id, approvedAt)));
+      expect(responses.map((response) => response.statusCode)).toEqual([200, 200, 200, 200]);
+      const move = (response: (typeof responses)[number], status: string) => app.inject({
+        method: 'PATCH', url: `/api/store-orders/${response.json().id}/status`, headers: authHeaders(ownerA), payload: { status },
+      });
+      expect((await Promise.all(responses.slice(2).map((response) => move(response, 'OBSERVACAO')))).map(({ statusCode }) => statusCode))
+        .toEqual([200, 200]);
+      expect(send).not.toHaveBeenCalled();
+
+      const scanAt = new Date(firstApproval.getTime() + 5 * 60_000);
+      await Promise.all([deliveryScheduler.scan(scanAt), deliveryScheduler.scan(scanAt)]);
+      expect(send.mock.calls.map(([, phone]) => phone).sort()).toEqual(recipients);
+      for (const [, , message] of send.mock.calls) {
+        const [fresh, overdue] = message.split('📦 *PEDIDOS AGUARDANDO SEPARAÇÃO*');
+        expect(fresh).toContain('📦 *NOVOS PEDIDOS PARA SEPARAÇÃO*');
+        expect(fresh).toContain('📋 Pedido #new-1');
+        expect(fresh).toContain('📋 Pedido #new-2');
+        expect(fresh).not.toMatch(/new-[34]|missed-the-new-window|created-before-configuration/);
+        expect(overdue).toContain('📋 Pedido #missed-the-new-window');
+        expect(overdue).toContain('📋 Pedido #created-before-configuration');
+      }
+
+      expect((await approve(store.id, store.secret, 'new-1', approvedAt)).json()).toMatchObject({ created: false });
+      expect((await Promise.all(responses.slice(0, 2).map((response) => move(response, 'OBSERVACAO')))).map(({ statusCode }) => statusCode))
+        .toEqual([200, 200]);
+      expect((await Promise.all(responses.slice(0, 2).map((response) => move(response, 'SEPARANDO')))).map(({ statusCode }) => statusCode))
+        .toEqual([200, 200]);
+      await deliveryScheduler.scan(new Date(scanAt.getTime() + 60_000));
+      expect(send).toHaveBeenCalledTimes(2);
     } finally {
       send.mockRestore();
       configured.mockRestore();

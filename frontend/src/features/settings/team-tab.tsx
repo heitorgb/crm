@@ -23,7 +23,7 @@ import type { Role } from '@/types/auth';
 import type { Member } from '@/types/settings';
 import { MemberForm } from './member-form';
 import { MemberAccessDialog, type MemberAccessOption } from './member-access-dialog';
-import { useMembers, useRemoveMember, useUpdateMember } from './queries';
+import { useManagedMembers, useRemoveMember, useUpdateMember } from './queries';
 
 const roleLabel: Record<Role, string> = {
   OWNER: 'Proprietário',
@@ -73,7 +73,7 @@ function accessLabel(member: Member, kind: AccessKind, options: MemberAccessOpti
 
 export function TeamTab({ canManage }: { canManage: boolean }) {
   const tenantId = useAuthStore((state) => state.session?.tenant.id);
-  const query = useMembers();
+  const query = useManagedMembers();
   const updateMember = useUpdateMember();
   const removeMember = useRemoveMember();
   const [formOpen, setFormOpen] = useState(false);

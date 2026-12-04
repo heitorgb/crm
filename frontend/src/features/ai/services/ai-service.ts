@@ -25,6 +25,8 @@ import type {
 } from '@/types/ai';
 
 export const aiService = {
+  getAvailability: () => apiRequest<{ enabled: boolean; available: boolean }>('/ai/availability'),
+  getTranscriptionAvailability: () => apiRequest<{ enabled: boolean; available: boolean }>('/ai/transcription/availability'),
   getCatalog: () => apiRequest<AiCatalog>('/ai/catalog'),
 
   getSettings: () => apiRequest<AiSettings>('/ai/settings'),

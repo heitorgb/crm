@@ -7,6 +7,7 @@ import { extractWebhookSecret, webhookSecretMatches } from '../integrations/webh
 import { MODULE_KEYS } from '../modules/modules.constants.js';
 import { ModuleDisabledError } from '../modules/modules.errors.js';
 import { ModulesService } from '../modules/modules.service.js';
+import { queueNewOrderWhatsAppNotice } from './store-order-whatsapp-reminder.service.js';
 import type { ApprovedOrderDto, ApprovedOrderItemDto, CompleteOrderCommandDto, StoreOrderSnapshotDto } from './store-orders.dto.js';
 
 const STORE_ORDER_SELECT = { id: true, tenantId: true, status: true } satisfies Prisma.StoreOrderSelect;
@@ -27,7 +28,8 @@ export class StoreOrderSyncService {
   ) {}
 
   async receiveApproved(storeId: string, authorization: string | undefined, dto: ApprovedOrderDto) {
-    const { tenantId } = await this.requireStore(storeId, authorization);
+    const store = await this.requireStore(storeId, authorization);
+    const { tenantId } = store;
     const externalOrderId = dto.externalOrderId.trim();
     if (!externalOrderId) throw new AppException('ORDER_ID_REQUIRED', 'O ID do pedido é obrigatório.', 400);
     if (externalOrderId.startsWith('manual:')) throw new AppException('ORDER_ID_INVALID', 'Identificador externo do pedido inválido.', 400);
@@ -45,11 +47,12 @@ export class StoreOrderSyncService {
             ...(dto.totalAmount !== undefined ? { totalAmount: dto.totalAmount } : {}),
             ...(snapshot ? { storeRevision: snapshot.revision } : {}),
           },
-          select: STORE_ORDER_SELECT,
+          select: { ...STORE_ORDER_SELECT, externalOrderId: true, approvedAt: true, createdAt: true },
         });
         await tx.storeOrderStatusChange.create({
           data: { tenantId, orderId: created.id, status, origin: 'STORE_APPROVAL' },
         });
+        await queueNewOrderWhatsAppNotice(tx, store, created);
         return created;
       });
       this.realtime.emitToTenant(tenantId, 'store-order.updated', {});
@@ -138,7 +141,10 @@ export class StoreOrderSyncService {
 
   private async requireStore(storeId: string, authorization: string | undefined) {
     const store = await this.prisma.store.findUnique({
-      where: { id: storeId }, select: { tenantId: true, active: true, integrationSecretHash: true },
+      where: { id: storeId }, select: {
+        tenantId: true, active: true, integrationSecretHash: true, whatsappInstanceId: true,
+        separationReminderMinutes: true, separationReminderWhatsAppEnabled: true, separationReminderWhatsAppRecipients: true,
+      },
     });
     const secret = extractWebhookSecret(authorization, undefined);
     if (!store?.active || !store.integrationSecretHash || !secret || !webhookSecretMatches(secret, store.integrationSecretHash)) {

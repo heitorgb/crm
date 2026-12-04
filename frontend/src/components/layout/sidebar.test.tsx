@@ -9,6 +9,7 @@ vi.mock('@/features/modules/queries', () => ({
   useEnabledModules: () => ({ data: Object.values(MODULE_KEYS) }),
 }));
 
+import { useAuthStore } from '@/stores/auth-store';
 import { useUiStore } from '@/stores/ui-store';
 import type { CustomMenuGroup } from '@/types/custom-menu';
 import { Sidebar } from './sidebar';
@@ -22,6 +23,11 @@ vi.mock('@/features/custom-menu/queries', () => ({
 }));
 
 function resetUiState() {
+  useAuthStore.setState({ session: {
+    accessToken: 'test', tokenType: 'Bearer', expiresIn: 900, expiresAt: Date.now() + 900_000,
+    user: { id: 'user-1', name: 'Admin', email: 'admin@example.com', avatarUrl: null },
+    tenant: { id: 'tenant-1', name: 'Empresa' }, membershipId: 'member-1', role: 'ADMIN',
+  } });
   localStorage.clear();
   useUiStore.setState({ expandedNavGroups: {} });
 }
@@ -77,6 +83,17 @@ function customGroup(overrides: Partial<CustomMenuGroup> = {}): CustomMenuGroup 
 }
 
 describe('Sidebar', () => {
+  it('hides administrative settings for a regular user in the expanded mobile menu', () => {
+    const session = useAuthStore.getState().session!;
+    useAuthStore.setState({ session: { ...session, role: 'USER' } });
+    renderSidebar({ collapsed: false, settingsAsGroup: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Configurações' }));
+    expect(screen.queryByRole('link', { name: 'Equipe' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'WhatsApp' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'IA' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Aparência' })).toBeTruthy();
+  });
+
   it('keeps the tooltip-wrapped links full width and centered when collapsed', () => {
     const { container } = renderSidebar({ collapsed: true });
     const link = container.querySelector('a[href="/leads"]');

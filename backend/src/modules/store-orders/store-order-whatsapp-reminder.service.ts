@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import type { Prisma, Store, StoreOrder, StoreOrderStatus } from '@prisma/client';
+import type { Prisma, Store, StoreOrder, StoreOrderStatus, StoreOrderWhatsAppReminderKind } from '@prisma/client';
 import type { Env } from '../../config/env.validation.js';
 import { PrismaService } from '../../infrastructure/prisma/prisma.service.js';
 import { EvolutionClient, EvolutionRequestError } from '../whatsapp/evolution/evolution.client.js';
@@ -13,26 +13,50 @@ const BATCH_SIZE = 100;
 const SUMMARY_ORDER_LIMIT = 20;
 const WAIT_TIME_FORMAT = new Intl.RelativeTimeFormat('pt-BR');
 
-type ReminderStore = Pick<Store, 'id' | 'name' | 'whatsappInstanceId' | 'separationReminderMinutes'
+type ReminderSettings = Pick<Store, 'whatsappInstanceId' | 'separationReminderMinutes'
   | 'separationReminderWhatsAppEnabled' | 'separationReminderWhatsAppRecipients'>;
+type ReminderStore = ReminderSettings & Pick<Store, 'id' | 'name'>;
 type ReminderOrder = Pick<StoreOrder, 'externalOrderId' | 'approvedAt' | 'createdAt' | 'customerName'> & {
   contact: { name: string } | null;
 };
+type ReminderRecipient = { tenantId: string; recipient: string; kind: StoreOrderWhatsAppReminderKind };
 
 export function isManualStoreOrder(externalOrderId: string): boolean {
   return externalOrderId.startsWith(MANUAL_ORDER_PREFIX);
 }
 
 export function dueSeparationOrders(tenantId: string, storeId: string, cutoff: Date): Prisma.StoreOrderWhereInput {
+  return unseparatedOrders(tenantId, storeId, { lte: cutoff });
+}
+
+function unseparatedOrders(tenantId: string, storeId: string, waitingSince: Prisma.DateTimeFilter): Prisma.StoreOrderWhereInput {
   return {
     tenantId,
     storeId,
     status: { in: UNSEPARATED_STATUSES },
     OR: [
-      { externalOrderId: { startsWith: MANUAL_ORDER_PREFIX }, createdAt: { lte: cutoff } },
-      { externalOrderId: { not: { startsWith: MANUAL_ORDER_PREFIX } }, approvedAt: { lte: cutoff } },
+      { externalOrderId: { startsWith: MANUAL_ORDER_PREFIX }, createdAt: waitingSince },
+      { externalOrderId: { not: { startsWith: MANUAL_ORDER_PREFIX } }, approvedAt: waitingSince },
     ],
   };
+}
+
+export async function queueNewOrderWhatsAppNotice(
+  tx: Prisma.TransactionClient,
+  settings: ReminderSettings,
+  order: Pick<StoreOrder, 'id' | 'tenantId' | 'status' | 'externalOrderId' | 'createdAt' | 'approvedAt'>,
+): Promise<void> {
+  const { whatsappInstanceId, separationReminderMinutes, separationReminderWhatsAppRecipients: recipients } = settings;
+  if (!settings.separationReminderWhatsAppEnabled || !whatsappInstanceId || separationReminderMinutes === null ||
+    recipients.length === 0 || !UNSEPARATED_STATUSES.includes(order.status)) return;
+
+  const waitingSince = isManualStoreOrder(order.externalOrderId) ? order.createdAt : order.approvedAt;
+  if (order.createdAt.getTime() - waitingSince.getTime() >= separationReminderMinutes * 60_000) return;
+
+  await tx.storeOrderWhatsAppReminder.createMany({
+    data: recipients.map((recipient) => ({ tenantId: order.tenantId, orderId: order.id, recipient, kind: 'NEW_ORDER' })),
+    skipDuplicates: true,
+  });
 }
 
 @Injectable()
@@ -56,12 +80,14 @@ export class StoreOrderWhatsAppReminderService {
     if (!instance) return;
 
     const intervalMs = separationReminderMinutes * 60_000;
-    const dueOrder = {
-      ...dueSeparationOrders(tenantId, store.id, new Date(now.getTime() - intervalMs)),
-      store: { active: true, whatsappInstanceId, separationReminderMinutes, separationReminderWhatsAppEnabled: true },
-    } satisfies Prisma.StoreOrderWhereInput;
+    const cutoff = new Date(now.getTime() - intervalMs);
+    const storeFilter = { active: true, whatsappInstanceId, separationReminderMinutes, separationReminderWhatsAppEnabled: true };
+    const orderFilters = {
+      OVERDUE: { ...dueSeparationOrders(tenantId, store.id, cutoff), store: storeFilter },
+      NEW_ORDER: { ...unseparatedOrders(tenantId, store.id, { gt: cutoff, lte: now }), createdAt: { lte: now }, store: storeFilter },
+    } satisfies Record<StoreOrderWhatsAppReminderKind, Prisma.StoreOrderWhereInput>;
     const results = await Promise.allSettled(recipients.map((recipient) =>
-      this.sendToRecipient(instance.instanceName, tenantId, store, dueOrder, recipient, now, intervalMs),
+      this.sendToRecipient(instance.instanceName, tenantId, store, orderFilters, recipient, now, intervalMs),
     ));
     const failures = results.filter((result) => result.status === 'rejected').length;
     if (failures > 0) {
@@ -73,57 +99,33 @@ export class StoreOrderWhatsAppReminderService {
     instanceName: string,
     tenantId: string,
     store: ReminderStore,
-    dueOrder: Prisma.StoreOrderWhereInput,
+    orderFilters: Record<StoreOrderWhatsAppReminderKind, Prisma.StoreOrderWhereInput>,
     recipient: string,
     now: Date,
     intervalMs: number,
   ): Promise<void> {
-    const reminder = { tenantId, recipient };
-    const ready = {
-      ...reminder,
-      AND: [
-        { OR: [{ sentAt: null }, { sentAt: { lte: new Date(now.getTime() - intervalMs) } }] },
-        { OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }] },
-      ],
-    } satisfies Prisma.StoreOrderWhatsAppReminderWhereInput;
-    const orders = await this.prisma.storeOrder.findMany({
-      where: {
-        AND: [
-          dueOrder,
-          { OR: [{ whatsappReminders: { none: reminder } }, { whatsappReminders: { some: ready } }] },
-        ],
-      },
-      select: { id: true, externalOrderId: true, approvedAt: true, createdAt: true, customerName: true, contact: { select: { name: true } } },
-      orderBy: [{ approvedAt: 'asc' }, { id: 'asc' }],
-      take: BATCH_SIZE,
-    });
-    if (orders.length === 0) return;
-
     const claimDuration = Math.max(intervalMs, this.config.get('EVOLUTION_REQUEST_TIMEOUT_MS') + RETRY_DELAY_MS);
     const claimUntil = new Date(Math.max(now.getTime(), Date.now()) + claimDuration);
-    const claimed = await this.prisma.$transaction(async (tx) => {
-      await tx.storeOrderWhatsAppReminder.createMany({
-        data: orders.map(({ id }) => ({ ...reminder, orderId: id, nextAttemptAt: now })), skipDuplicates: true,
-      });
-      return tx.storeOrderWhatsAppReminder.updateManyAndReturn({
-        where: {
-          ...ready,
-          orderId: { in: orders.map(({ id }) => id) },
-          order: { AND: [dueOrder, { store: { separationReminderWhatsAppRecipients: { has: recipient } } }] },
-        },
-        data: { nextAttemptAt: claimUntil, attempts: { increment: 1 } },
-        select: { orderId: true },
-      });
+    const { overdue, fresh } = await this.prisma.$transaction(async (tx) => {
+      const overdue = await this.claimOrders(tx, { tenantId, recipient, kind: 'OVERDUE' }, orderFilters.OVERDUE, now, intervalMs, claimUntil);
+      const fresh = await this.claimOrders(tx, { tenantId, recipient, kind: 'NEW_ORDER' }, orderFilters.NEW_ORDER, now, intervalMs, claimUntil);
+      return { overdue, fresh };
     });
-    if (claimed.length === 0) return;
+    if (overdue.length === 0 && fresh.length === 0) return;
 
-    const ids = new Set(claimed.map(({ orderId }) => orderId));
-    const claim = { ...reminder, orderId: { in: [...ids] }, nextAttemptAt: claimUntil };
-    const included = orders.filter(({ id }) => ids.has(id));
-    const text = buildSeparationWhatsAppSummary(store.name, included, now);
-    const context = { tenantId, storeId: store.id, orders: included.length };
+    const claim = {
+      tenantId, recipient, nextAttemptAt: claimUntil,
+      OR: [
+        { kind: 'OVERDUE', orderId: { in: overdue.map(({ id }) => id) } },
+        { kind: 'NEW_ORDER', orderId: { in: fresh.map(({ id }) => id) } },
+      ],
+    } satisfies Prisma.StoreOrderWhatsAppReminderWhereInput;
+    const sections = [];
+    if (fresh.length > 0) sections.push(buildNewOrdersWhatsAppSummary(store.name, fresh));
+    if (overdue.length > 0) sections.push(buildSeparationWhatsAppSummary(store.name, overdue, now));
+    const context = { tenantId, storeId: store.id, orders: overdue.length + fresh.length };
     try {
-      await this.evolution.sendText(instanceName, recipient, text, undefined, { linkPreview: false });
+      await this.evolution.sendText(instanceName, recipient, sections.join('\n\n'), undefined, { linkPreview: false });
     } catch (error) {
       await this.prisma.$transaction([
         this.prisma.storeOrderWhatsAppReminder.updateMany({
@@ -145,30 +147,98 @@ export class StoreOrderWhatsAppReminderService {
     });
     this.logger.log('store-order.separation-reminder.whatsapp.sent', context);
   }
+
+  private async claimOrders(
+    tx: Prisma.TransactionClient,
+    reminder: ReminderRecipient,
+    orderFilter: Prisma.StoreOrderWhereInput,
+    now: Date,
+    intervalMs: number,
+    claimUntil: Date,
+  ): Promise<Array<ReminderOrder & { id: string }>> {
+    const recurring = reminder.kind === 'OVERDUE';
+    const ready = {
+      ...reminder,
+      AND: [
+        recurring
+          ? { OR: [{ sentAt: null }, { sentAt: { lte: new Date(now.getTime() - intervalMs) } }] }
+          : { sentAt: null },
+        { OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }] },
+      ],
+    } satisfies Prisma.StoreOrderWhatsAppReminderWhereInput;
+    const orders = await tx.storeOrder.findMany({
+      where: {
+        AND: [
+          orderFilter,
+          { OR: [
+            { whatsappReminders: { some: ready } },
+            ...(recurring ? [{ whatsappReminders: { none: reminder } }] : []),
+          ] },
+        ],
+      },
+      select: { id: true, externalOrderId: true, approvedAt: true, createdAt: true, customerName: true, contact: { select: { name: true } } },
+      orderBy: [{ approvedAt: 'asc' }, { id: 'asc' }],
+      take: BATCH_SIZE,
+    });
+    if (orders.length === 0) return [];
+
+    if (recurring) {
+      await tx.storeOrderWhatsAppReminder.createMany({
+        data: orders.map(({ id }) => ({ ...reminder, orderId: id, nextAttemptAt: now })), skipDuplicates: true,
+      });
+    }
+    const claimed = await tx.storeOrderWhatsAppReminder.updateManyAndReturn({
+      where: {
+        ...ready,
+        orderId: { in: orders.map(({ id }) => id) },
+        order: { AND: [orderFilter, { store: { separationReminderWhatsAppRecipients: { has: reminder.recipient } } }] },
+      },
+      data: { nextAttemptAt: claimUntil, attempts: { increment: 1 } },
+      select: { orderId: true },
+    });
+    const ids = new Set(claimed.map(({ orderId }) => orderId));
+    return orders.filter(({ id }) => ids.has(id));
+  }
 }
 
 export function buildSeparationWhatsAppSummary(storeName: string, orders: ReminderOrder[], now: Date): string {
+  return buildWhatsAppSummary('PEDIDOS AGUARDANDO SEPARAÇÃO', storeName, orders, 'aguardando separação', (order) => {
+    const waitingSince = isManualStoreOrder(order.externalOrderId) ? order.createdAt : order.approvedAt;
+    return `⏱️ ${formatWaitingTime(now.getTime() - waitingSince.getTime())}`;
+  });
+}
+
+function buildNewOrdersWhatsAppSummary(storeName: string, orders: ReminderOrder[]): string {
+  return buildWhatsAppSummary('NOVOS PEDIDOS PARA SEPARAÇÃO', storeName, orders, 'para separação');
+}
+
+function buildWhatsAppSummary(
+  heading: string,
+  storeName: string,
+  orders: ReminderOrder[],
+  remainingLabel: string,
+  waitingTime?: (order: ReminderOrder) => string,
+): string {
   const shown = orders.slice(0, SUMMARY_ORDER_LIMIT);
   const remaining = orders.length - shown.length;
   const store = storeName.trim().replace(/\s+/g, ' ');
   const manualLabel = 'Pedido criado manualmente';
   return [
-    `📦 *PEDIDOS AGUARDANDO SEPARAÇÃO*\n${store} · ${orders.length} ${orders.length === 1 ? 'pedido' : 'pedidos'}`,
-    ...shown.map(({ externalOrderId, approvedAt, createdAt, customerName, contact }) => {
+    `📦 *${heading}*\n${store} · ${orders.length} ${orders.length === 1 ? 'pedido' : 'pedidos'}`,
+    ...shown.map((order) => {
+      const { externalOrderId, customerName, contact } = order;
       const manual = isManualStoreOrder(externalOrderId);
       const contactName = contact?.name.trim().replace(/\s+/g, ' ');
       const manualName = contactName || customerName?.trim().replace(/\s+/g, ' ');
       const title = manual ? manualName || manualLabel : `Pedido #${externalOrderId.replace(/\s+/g, ' ')}`;
       const detail = manual ? (manualName && manualLabel) : contactName;
-      const waitingSince = manual ? createdAt : approvedAt;
-      const elapsedMs = now.getTime() - waitingSince.getTime();
       return [
         `📋 ${title}`,
         ...(detail ? [detail] : []),
-        `⏱️ ${formatWaitingTime(elapsedMs)}`,
+        ...(waitingTime ? [waitingTime(order)] : []),
       ].join('\n');
     }),
-    ...(remaining > 0 ? [`Mais ${remaining} ${remaining === 1 ? 'pedido' : 'pedidos'} aguardando separação.`] : []),
+    ...(remaining > 0 ? [`Mais ${remaining} ${remaining === 1 ? 'pedido' : 'pedidos'} ${remainingLabel}.`] : []),
   ].join('\n\n');
 }
 

@@ -27,6 +27,7 @@ export class TranscriptionController {
     private readonly transcription: TranscriptionService,
   ) {}
 
+  @Roles('OWNER', 'ADMIN')
   @Get('catalog')
   catalog() {
     return {
@@ -39,9 +40,15 @@ export class TranscriptionController {
     };
   }
 
+  @Roles('OWNER', 'ADMIN')
   @Get('settings')
   getSettings() {
     return this.settings.get();
+  }
+
+  @Get('availability')
+  availability() {
+    return this.settings.getAvailability();
   }
 
   @Roles('OWNER', 'ADMIN')

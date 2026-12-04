@@ -21,7 +21,7 @@ import {
 } from '@/components/ui/select';
 import { ApiError } from '@/lib/api-client';
 import type { WhatsAppInstanceStatus } from '@/types/attendance';
-import { useWhatsAppInstances } from '@/features/whatsapp/queries';
+import { useWhatsAppChannels } from '@/features/whatsapp/queries';
 import { useStartConversation } from './queries';
 
 const statusLabel: Record<WhatsAppInstanceStatus, string> = {
@@ -50,7 +50,7 @@ export function StartConversationDialog({
   contact,
 }: StartConversationDialogProps) {
   const navigate = useNavigate();
-  const instancesQuery = useWhatsAppInstances({ perPage: 100 });
+  const instancesQuery = useWhatsAppChannels({ perPage: 100 });
   const startConversation = useStartConversation();
 
   const [instanceId, setInstanceId] = useState('');
@@ -143,7 +143,7 @@ export function StartConversationDialog({
 
             {selected ? (
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <span className="font-mono">{selected.instanceName}</span>
+                <span>{selected.name}</span>
                 <StatusBadge tone={statusTone[selected.status]}>
                   {statusLabel[selected.status]}
                 </StatusBadge>

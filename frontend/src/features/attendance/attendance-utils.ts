@@ -51,7 +51,7 @@ export function conversationPreview(conversation: Conversation): string {
   if (!last) {
     return 'Sem mensagens';
   }
-  const text = last.content?.trim();
+  const text = last.type === 'AUDIO' ? messageSnippet(null, last.type) : last.content?.trim();
   if (!text) {
     return 'Mídia';
   }

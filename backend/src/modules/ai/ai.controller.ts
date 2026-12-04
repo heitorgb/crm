@@ -49,6 +49,7 @@ export class AiController {
     private readonly followUps: SalesFollowUpsService,
   ) {}
 
+  @Roles('OWNER', 'ADMIN')
   @Get('catalog')
   catalog() {
     return {
@@ -57,9 +58,15 @@ export class AiController {
     };
   }
 
+  @Roles('OWNER', 'ADMIN')
   @Get('settings')
   getSettings() {
     return this.settings.get();
+  }
+
+  @Get('availability')
+  availability() {
+    return this.settings.getAvailability();
   }
 
   @Roles('OWNER', 'ADMIN')

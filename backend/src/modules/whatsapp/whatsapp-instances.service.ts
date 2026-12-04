@@ -340,6 +340,17 @@ export class WhatsAppInstancesService implements OnModuleInit {
   }
 
   async list(query: ListWhatsAppInstancesQueryDto): Promise<PageResult<WhatsAppInstanceView>> {
+    return this.listAccessibleInstances(query, false);
+  }
+
+  async listChannels(query: ListWhatsAppInstancesQueryDto) {
+    const page = await this.listAccessibleInstances(query, true);
+    return { ...page, data: page.data.map(({ id, name, phone, status, active, historySync }) => ({
+      id, name, phone, status, active, historySync,
+    })) };
+  }
+
+  private async listAccessibleInstances(query: ListWhatsAppInstancesQueryDto, channels: boolean): Promise<PageResult<WhatsAppInstanceView>> {
     const { tenantId } = this.tenantContext.requireContext();
     const scope = await this.storeAccess.current();
     const where: Prisma.WhatsAppInstanceWhereInput = {
@@ -352,7 +363,7 @@ export class WhatsAppInstancesService implements OnModuleInit {
     if (query.search) {
       where.OR = [
         { name: { contains: query.search, mode: 'insensitive' } },
-        { instanceName: { contains: query.search, mode: 'insensitive' } },
+        ...(channels ? [] : [{ instanceName: { contains: query.search, mode: 'insensitive' as const } }]),
       ];
     }
 

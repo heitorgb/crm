@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
@@ -21,7 +21,14 @@ vi.mock('@/features/ai/ai-settings-tab', () => ({
   AiSettingsTab: () => <div>IA</div>,
 }));
 
+import { useAuthStore } from '@/stores/auth-store';
 import { SettingsPage } from './settings-page';
+
+beforeEach(() => { useAuthStore.setState({ session: {
+    accessToken: 'test', tokenType: 'Bearer', expiresIn: 900, expiresAt: Date.now() + 900_000,
+    user: { id: 'user-1', name: 'Admin', email: 'admin@example.com', avatarUrl: null },
+    tenant: { id: 'tenant-1', name: 'Empresa' }, membershipId: 'member-1', role: 'ADMIN',
+  } }); });
 
 afterEach(() => { cleanup(); moduleState.deliveriesEnabled = true; });
 
@@ -36,6 +43,16 @@ function renderSettings(path: string) {
 }
 
 describe('SettingsPage', () => {
+  it.each(['team', 'whatsapp', 'ai'])('blocks a regular user opening %s directly', (tab) => {
+    const session = useAuthStore.getState().session!;
+    useAuthStore.setState({ session: { ...session, role: 'USER' } });
+    renderSettings(`/configuracoes?tab=${tab}`);
+    expect(screen.queryByRole('tab', { name: 'Equipe' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: 'WhatsApp' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: 'IA' })).toBeNull();
+    expect(screen.getByRole('tabpanel').textContent).toBe('Organização');
+  });
+
   it('shows the section selected by the tab query parameter', () => {
     renderSettings('/configuracoes?tab=whatsapp');
 

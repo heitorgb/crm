@@ -76,6 +76,11 @@ export class AiSettingsService {
     private readonly encryption: EncryptionService,
   ) {}
 
+  async getAvailability(): Promise<{ enabled: boolean; available: boolean }> {
+    const { enabled, available } = await this.get();
+    return { enabled, available };
+  }
+
   async get(): Promise<AiSettingsView> {
     const { tenantId } = this.tenantContext.requireContext();
     const row = await this.prisma.aiSettings.findUnique({

@@ -8,6 +8,7 @@ import {
   Check,
   ChevronDown,
   MessageSquare,
+  Mic,
   MoreVertical,
   Pin,
   PinOff,
@@ -63,7 +64,7 @@ interface ConversationListProps {
   onStatusChange: (value: ConversationStatus | 'ALL') => void;
   instanceId: string;
   onInstanceChange: (value: string) => void;
-  instances: WhatsAppInstance[];
+  instances: Array<Pick<WhatsAppInstance, 'id' | 'name' | 'active' | 'status'>>;
   storeId: string;
   stores: ConversationStore[];
   storesPending: boolean;
@@ -349,6 +350,7 @@ export function ConversationList({
                               className="inline-flex shrink-0"
                             />
                           ) : null}
+                          {item.lastMessage?.type === 'AUDIO' && <Mic className="size-3.5 shrink-0" aria-hidden="true" />}
                           <span className="min-w-0 truncate">{conversationPreview(item)}</span>
                         </p>
                       </div>

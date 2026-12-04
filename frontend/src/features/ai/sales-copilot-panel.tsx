@@ -39,7 +39,7 @@ import type {
 import type { Conversation } from '@/types/attendance';
 import type { LeadCard } from '@/types/crm';
 import {
-  useAiSettings,
+  useAiAvailability,
   useAnalyzeSalesOpportunity,
   useCreateSalesFollowUp,
   useDecideSalesRecommendation,
@@ -99,7 +99,7 @@ export function SalesCopilotPanel({
   onUseReply,
   onClose,
 }: SalesCopilotPanelProps) {
-  const settings = useAiSettings();
+  const settings = useAiAvailability();
   const contextQuery = useSalesCopilotContext(lead.id, conversationId);
   const members = useMembers();
   const analyze = useAnalyzeSalesOpportunity();

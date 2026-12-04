@@ -169,8 +169,9 @@ em [Configurações → Equipe](./modules.md#módulos-por-usuário-implementado)
 | Em rota | Envia somente o aviso de que o pedido saiu para entrega. |
 | Observação ou Entregue | Salva o vínculo sem enviar aviso. |
 
-O envio usa o WhatsApp vinculado à loja e exige Atendimento disponível para a
-organização e para o membro. A mensagem fica registrada no Atendimento. A resposta
+O envio automático faz parte da ação em Entregas. Ele usa o WhatsApp vinculado à loja
+e exige Atendimento habilitado na organização. O acesso individual a Atendimento
+continua necessário para abrir o módulo e consultar a mensagem registrada. A resposta
 inclui `contactNotification` (`SENT`, `FAILED` ou `SKIPPED`) e a tela informa o resultado.
 Uma falha de envio preserva o vínculo; ausência de WhatsApp na loja também é informada.
 Repetir o vínculo com o mesmo contato não reenvia a mensagem. Alterações concorrentes
@@ -240,14 +241,14 @@ Em **Configurações → Lojas**, administradores podem definir um prazo de 5 a 
 O prazo conta desde a aprovação do pedido integrado ou desde a criação do pedido manual no CRM.
 A verificação a cada minuto marca como **Atrasado** os pedidos ainda
 em **Pendente** ou **Separando** e tenta enviar o push aos aparelhos elegíveis.
-O WhatsApp usa esse mesmo prazo como intervalo entre avisos. Com 5 minutos configurados, por exemplo,
-o primeiro aviso é devido após 5 minutos da aprovação ou criação, conforme a origem do pedido,
+O WhatsApp usa esse mesmo prazo como intervalo entre avisos de atraso. Com 5 minutos configurados,
+por exemplo, o primeiro aviso de atraso é devido após 5 minutos da aprovação ou criação,
 e o próximo após 5 minutos do último envio,
 enquanto o pedido ainda estiver em **Pendente** ou **Separando**. O prazo em branco
 desativa o lembrete para a loja.
 
 Em **Configurações → Lojas**, a opção **Enviar lembrete de separação pelo WhatsApp**
-pausa ou retoma o envio para cada loja. O intervalo, os destinatários e o histórico ficam
+pausa ou retoma os avisos de pedido novo e de atraso para cada loja. O intervalo, os destinatários e o histórico ficam
 salvos durante a pausa. O selo **Atrasado** e o push do app continuam seguindo o prazo da loja.
 Ao reativar, a próxima verificação considera os pedidos pendentes e o último envio registrado.
 
@@ -261,9 +262,15 @@ ao validar novas escolhas. Somente administradores com acesso
 ao módulo podem consultar a agenda do lembrete (`GET /api/store-orders/stores/:storeId/reminder-contacts`)
 e editar os destinatários. Destinatários já salvos podem ser removidos mesmo com a instância desconectada.
 Ao trocar o WhatsApp vinculado, selecione os destinatários na agenda da nova instância.
-Por verificação, cada destinatário recebe um resumo de até 20 pedidos atrasados naquela loja
-cujo envio está pendente. A mensagem tem um cabeçalho e um bloco por pedido, separado por uma
-linha em branco. Pedidos integrados exibem o número primeiro, seguido do contato vinculado quando
+O pedido aprovado no sistema integrado ou criado manualmente no CRM entra na fila do aviso de
+pedido novo para os destinatários selecionados naquele momento. A próxima verificação envia esse aviso
+uma vez por destinatário, enquanto o pedido estiver dentro do prazo e em **Pendente** ou **Separando**.
+Reenvios do pedido pela integração e mudanças de status, inclusive em lote, não geram novos avisos.
+Quando o prazo vence, o pedido passa a ser elegível ao lembrete de atraso.
+
+Por verificação, cada destinatário recebe uma mensagem por loja com os pedidos novos e os atrasados
+cujo envio está pendente. Cada seção lista até 20 pedidos e informa quantos mais estão incluídos.
+Pedidos integrados exibem o número primeiro, seguido do contato vinculado quando
 houver. Pedidos manuais exibem o nome do cliente primeiro, quando disponível, seguido de
 **Pedido criado manualmente**.
 
@@ -273,7 +280,8 @@ instante da criação. O resumo é enviado em texto, sem o link do CRM e com a p
 desativada. Salvar a lista vazia desativa o envio pelo WhatsApp.
 
 O envio usa a instância ativa e conectada da própria loja. O último envio aceito pela Evolution é
-gravado por pedido e destinatário. Uma instância desconectada deixa o envio pendente até reconectar.
+gravado por pedido, destinatário e tipo de aviso. Uma instância desconectada deixa o envio pendente
+até reconectar, enquanto o pedido estiver elegível.
 Uma falha da Evolution gera nova tentativa para o destinatário afetado após pelo menos um minuto.
 Após três falhas no mesmo aviso, o serviço aguarda o intervalo configurado antes de tentar de novo,
 desde que o pedido continue em separação. Quando a resposta do provedor se perde após aceitar a
@@ -287,6 +295,9 @@ envio por WhatsApp.
 A migration `20261202120000_store_separation_reminder_whatsapp_enabled` adiciona a opção por loja,
 habilitada por padrão para preservar o envio das lojas já configuradas. A API aceita
 `separationReminderWhatsAppEnabled` como booleano em `PATCH /api/store-orders/stores/:storeId`.
+A migration `20261204160000_store_order_new_whatsapp_notice` preserva o histórico de atrasos e
+acrescenta o registro por tipo de aviso. O aviso de pedido novo começa a valer para pedidos
+recebidos depois da atualização, com o envio pelo WhatsApp habilitado e configurado na loja.
 
 ### Pedido manual e detalhe
 

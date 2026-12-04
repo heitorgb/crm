@@ -38,6 +38,8 @@ export function Sidebar({
 }: SidebarProps) {
   const toggleSidebar = useUiStore((state) => state.toggleSidebar);
   const platformAdmin = useAuthStore((state) => state.platformAdmin);
+  const role = useAuthStore((state) => state.session?.role);
+  const canManage = role === 'OWNER' || role === 'ADMIN';
   const enabledModules = useEnabledModules().data;
   const entries = visibleNavigation({ platformAdmin, enabledModules });
   const customGroups = (useCustomMenuNavigation().data ?? [])
@@ -60,7 +62,7 @@ export function Sidebar({
       <SidebarGroup
         key="group-configuracoes"
         group={{ ...settingsNavigation, items: settingsNavigation.items.filter((item) =>
-          !item.moduleKey || enabledModules?.includes(item.moduleKey)) }}
+          (!item.adminOnly || canManage) && (!item.moduleKey || enabledModules?.includes(item.moduleKey))) }}
         collapsed={collapsed}
         onNavigate={onNavigate}
       />

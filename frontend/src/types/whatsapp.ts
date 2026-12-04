@@ -28,6 +28,8 @@ export interface WhatsAppInstance {
   updatedAt: string;
 }
 
+export type WhatsAppChannel = Pick<WhatsAppInstance, 'id' | 'name' | 'phone' | 'status' | 'active' | 'historySync'>;
+
 export interface WhatsAppQuota {
   used: number;
   canCreate: boolean;

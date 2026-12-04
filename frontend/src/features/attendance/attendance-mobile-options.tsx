@@ -6,7 +6,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { useWhatsAppInstances } from '@/features/whatsapp/queries';
+import { useWhatsAppChannels } from '@/features/whatsapp/queries';
 import { useAttendanceViewStore } from '@/stores/attendance-view-store';
 import type { ConversationStatus } from '@/types/attendance';
 
@@ -18,7 +18,7 @@ export function AttendanceMobileOptions() {
   const setStatus = useAttendanceViewStore((state) => state.setStatus);
   const setInstanceId = useAttendanceViewStore((state) => state.setInstanceId);
   const resetFilters = useAttendanceViewStore((state) => state.resetFilters);
-  const instancesQuery = useWhatsAppInstances({ perPage: 100 });
+  const instancesQuery = useWhatsAppChannels({ perPage: 100 });
   const instances = instancesQuery.data?.data ?? [];
 
   return (

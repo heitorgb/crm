@@ -8,7 +8,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useAttendanceViewStore } from '@/stores/attendance-view-store';
 import { cn } from '@/lib/utils';
 import type { Conversation } from '@/types/attendance';
-import { useWhatsAppInstances } from '@/features/whatsapp/queries';
+import { useWhatsAppChannels } from '@/features/whatsapp/queries';
 import { ChatPanel } from './chat-panel';
 import { ContactPanel } from './contact-panel';
 import { ConversationList } from './conversation-list';
@@ -81,7 +81,7 @@ export function AttendancePage() {
 
   // Socket events are the primary update path; this fallback catches a missed
   // completion event without making the attendance screen depend on polling.
-  const instancesQuery = useWhatsAppInstances({ perPage: 100 }, { refetchInterval: 60_000 });
+  const instancesQuery = useWhatsAppChannels({ perPage: 100 }, { refetchInterval: 60_000 });
   const storesQuery = useConversationStores();
   const stores = storesQuery.data ?? [];
   const selectedStore = stores.find((store) => store.id === requestedStoreId);

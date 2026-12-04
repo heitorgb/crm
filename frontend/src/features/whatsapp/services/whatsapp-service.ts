@@ -2,6 +2,7 @@ import { apiRequest } from '@/lib/api-client';
 import { toQueryString } from '@/lib/query-params';
 import type { PageResult } from '@/types/crm';
 import type {
+  WhatsAppChannel,
   WhatsAppConnectionStatus,
   WhatsAppConnectionTicket,
   WhatsAppQuota,
@@ -31,6 +32,9 @@ export const whatsappService = {
         active: params.active,
       })}`,
     ),
+
+  channels: (params: ListWhatsAppInstancesParams = {}) =>
+    apiRequest<PageResult<WhatsAppChannel>>(`/whatsapp/instances/channels${toQueryString({ ...params })}`),
 
   quota: () => apiRequest<WhatsAppQuota>('/whatsapp/instances/quota'),
 

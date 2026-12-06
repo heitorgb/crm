@@ -126,6 +126,12 @@ restrito a `OWNER`/`ADMIN`. O andamento da sincronização inicial do histórico
 A lógica de integração não muda; a interface foi movida de Atendimento para Configurações. Fluxo
 completo em [`attendance.md`](./attendance.md). Nenhuma credencial é exibida após ser salva.
 
+Com o módulo Entregas habilitado, o formulário da instância mostra **Intervalo entre avisos de
+pedidos (segundos)**: o tempo mínimo entre os avisos de Separado e Em rota enviados por aquele
+WhatsApp, de 5 a 600 segundos (padrão 10). A API aceita `storeOrderNoticeIntervalSeconds` na
+criação e na edição e retorna o valor na listagem. A mudança vale a partir do próximo envio.
+Fluxo em [`store-orders.md`](./store-orders.md#fila-de-avisos-ao-cliente).
+
 ## Configurações da plataforma (admin)
 
 Disponível apenas para administradores da plataforma (`isPlatformAdmin`), em

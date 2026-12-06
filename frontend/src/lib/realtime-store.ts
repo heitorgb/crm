@@ -1,5 +1,6 @@
 import { io, type Socket } from 'socket.io-client';
-import { refreshSession } from './session-refresh';
+import { useAuthStore } from '@/stores/auth-store';
+import { refreshSession, sessionExpiresSoon } from './session-refresh';
 
 const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '';
 
@@ -33,16 +34,22 @@ function connect(token: string): void {
   connected = true;
 
   instance.on('connect', () => {
+    if (socket !== instance) return;
     connected = true;
     notify();
   });
   instance.on('disconnect', () => {
+    if (socket !== instance) return;
     connected = false;
     notify();
   });
   instance.on('connect_error', () => {
+    if (socket !== instance) return;
     connected = false;
-    void refreshSession();
+    const session = useAuthStore.getState().session;
+    if (session?.accessToken === token && sessionExpiresSoon(session.expiresAt)) {
+      void refreshSession();
+    }
     notify();
   });
 

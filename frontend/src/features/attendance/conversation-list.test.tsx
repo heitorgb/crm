@@ -80,6 +80,19 @@ function renderList(overrides: Partial<ComponentProps<typeof ConversationList>> 
 
 afterEach(cleanup);
 
+describe('ConversationList audio preview', () => {
+  it.each([false, true])('identifies an audio message in a conversation, group=%s', (isGroup) => {
+    const item: Conversation = {
+      ...conversation, isGroup, groupName: isGroup ? 'Equipe' : null,
+      lastMessage: { type: 'AUDIO', content: null, direction: 'INBOUND', senderName: isGroup ? 'Ana' : null,
+        occurredAt: '2026-10-20T12:00:00.000Z' },
+    };
+    renderList({ conversations: [item] });
+    expect(screen.getByText(isGroup ? 'Ana: Áudio' : 'Áudio')).toBeTruthy();
+    expect(screen.queryByText('Mídia')).toBeNull();
+  });
+});
+
 describe('ConversationList toolbar', () => {
   it('shows search on demand and keeps it and the archive button outside the scrolling list', () => {
     const { container } = renderList();

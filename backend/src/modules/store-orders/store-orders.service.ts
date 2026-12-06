@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { MessageStatus, Prisma, StoreOrderStatus, type StoreOrderCommandKind } from '@prisma/client';
+import { Prisma, StoreOrderStatus, type StoreOrderCommandKind } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { AppException } from '../../common/errors/app.exception.js';
 import { buildPage, skipOf } from '../../common/http/pagination.js';
@@ -14,16 +14,19 @@ import type { Env } from '../../config/env.validation.js';
 import { ModulesService } from '../modules/modules.service.js';
 import { MODULE_KEYS } from '../modules/modules.constants.js';
 import { generateWebhookSecret } from '../integrations/webhooks/webhook-secret.js';
-import { ConversationProcessingService } from '../conversations/conversation-processing.service.js';
-import { ConversationsService } from '../conversations/conversations.service.js';
 import { StoreAccessService } from '../store-access/store-access.service.js';
 import { EvolutionClient } from '../whatsapp/evolution/evolution.client.js';
+import {
+  STATUS_MESSAGES,
+  customerNoticeReason,
+  discardPendingCustomerNotices,
+  isFailedCustomerNotice,
+  queueCustomerNotice,
+  type OrderNotification,
+  type QueuedCustomerNotice,
+} from './store-order-customer-notice.js';
+import { queueNewOrderWhatsAppNotice } from './store-order-whatsapp-reminder.service.js';
 import { STORE_ORDERS_PAGE_SIZE, type CreateManualOrderDto, type CreateStoreDto, type EditOrderQuantitiesDto, type ListStoreOrdersDto, type UpdateStoreDto } from './store-orders.dto.js';
-
-const STATUS_MESSAGES: Partial<Record<StoreOrderStatus, string>> = {
-  SEPARADO: 'Seu pedido está separado e pronto para envio! 📦',
-  EM_ROTA: 'Seu pedido saiu para entrega! 🛵',
-};
 
 const MANAGED_STORE_SELECT = {
   id: true,
@@ -41,10 +44,7 @@ const MANAGED_STORE_SELECT = {
 
 const REMINDER_PHONE_PATTERN = /^[1-9]\d{7,14}$/;
 
-export interface OrderNotification {
-  status: 'SENT' | 'FAILED' | 'SKIPPED';
-  message: string;
-}
+const CUSTOMER_NOTICE_ORDER = [{ queuedAt: 'desc' }, { id: 'desc' }] satisfies Prisma.StoreOrderCustomerNoticeOrderByWithRelationInput[];
 
 const STATUS_TRANSITIONS: Record<StoreOrderStatus, StoreOrderStatus[]> = {
   PENDENTE_SEPARACAO: ['SEPARANDO', 'OBSERVACAO'],
@@ -75,8 +75,6 @@ export class StoreOrdersService {
     private readonly media: MediaProcessingService,
     private readonly config: ConfigService<Env, true>,
     @Inject(STORAGE) private readonly storage: StorageService,
-    private readonly conversations: ConversationsService,
-    private readonly processing: ConversationProcessingService,
     private readonly storeAccess: StoreAccessService,
     private readonly evolution: EvolutionClient,
   ) {}
@@ -328,10 +326,14 @@ export class StoreOrdersService {
           continue;
         }
         const take = Math.min(remaining, count - skip);
-        data.push(...await tx.storeOrder.findMany({
+        const orders = await tx.storeOrder.findMany({
           where: { ...where, status: { in: group } },
           omit: { items: true },
-          include: { store: { select: { id: true, name: true, logoUpdatedAt: true } }, contact: { select: { id: true, name: true, address: true } } },
+          include: {
+            store: { select: { id: true, name: true, logoUpdatedAt: true } },
+            contact: { select: { id: true, name: true, address: true } },
+            customerNotices: { select: { status: true, orderStatus: true, errorCode: true }, orderBy: CUSTOMER_NOTICE_ORDER, take: 1 },
+          },
           orderBy: [
             ...(status === 'ENTREGUE' ? [{ deliveredAt: { sort: 'desc', nulls: 'last' } } as const] : []),
             { approvedAt: 'desc' },
@@ -339,7 +341,11 @@ export class StoreOrdersService {
           ],
           skip,
           take,
-        }));
+        });
+        data.push(...orders.map(({ customerNotices: [notice], ...order }) => ({
+          ...order,
+          customerNoticeFailed: notice !== undefined && notice.orderStatus === order.status && isFailedCustomerNotice(notice),
+        })));
         remaining -= take;
         if (remaining === 0) break;
         skip = 0;
@@ -357,10 +363,25 @@ export class StoreOrdersService {
         store: { select: { id: true, name: true, logoUpdatedAt: true } },
         contact: { select: { id: true, name: true, address: true } },
         syncCommands: { select: { id: true, kind: true, completedAt: true, error: true }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 1 },
+        customerNotices: {
+          select: {
+            id: true, orderStatus: true, status: true, attempts: true, queuedAt: true,
+            nextAttemptAt: true, sentAt: true, updatedAt: true, errorCode: true,
+          },
+          orderBy: CUSTOMER_NOTICE_ORDER,
+          take: 5,
+        },
       },
     });
     if (!order) throw new AppException('ORDER_NOT_FOUND', 'Pedido não encontrado.', 404);
-    return order;
+    const { customerNotices, ...detail } = order;
+    return {
+      ...detail,
+      customerNotices: customerNotices.map(({ errorCode, ...notice }) => ({
+        ...notice,
+        reason: notice.status === 'FAILED' || notice.status === 'DISCARDED' ? customerNoticeReason(errorCode) : null,
+      })),
+    };
   }
 
   async queueOrderChange(id: string, kind: StoreOrderCommandKind, edit?: EditOrderQuantitiesDto) {
@@ -426,6 +447,7 @@ export class StoreOrdersService {
           data: { tenantId, orderId: order.id, status: 'SEPARANDO',
             actorMembershipId: membershipId, origin: 'CRM_MANUAL' },
         });
+        await queueNewOrderWhatsAppNotice(tx, store, order);
         return order;
       });
     } catch (error) {
@@ -444,8 +466,11 @@ export class StoreOrdersService {
 
   async updateStatus(id: string, status: StoreOrderStatus) {
     const { tenantId, membershipId } = this.tenantContext.requireContext();
-    const { filter } = await this.currentOrderAccess();
-    const { order, contactId, instanceId } = await this.prisma.$transaction(async (tx) => {
+    const [{ filter }, attendanceEnabled] = await Promise.all([
+      this.currentOrderAccess(),
+      STATUS_MESSAGES[status] ? this.modules.isEnabled(tenantId, MODULE_KEYS.ATTENDANCE) : false,
+    ]);
+    const { order, notification } = await this.prisma.$transaction(async (tx) => {
       const found = await tx.storeOrder.findFirst({
         where: { id, tenantId, AND: [filter] },
         include: { store: true },
@@ -473,28 +498,37 @@ export class StoreOrdersService {
         },
       });
       if (updated.count !== 1) throw new AppException('ORDER_STATUS_CONFLICT', 'O pedido foi alterado por outro usuário.', 409);
-      await tx.storeOrderStatusChange.create({
+      const change = await tx.storeOrderStatusChange.create({
         data: { tenantId, orderId: id, previousStatus: found.status, status,
           actorMembershipId: membershipId, origin: 'CRM_USER' },
+        select: { id: true },
       });
-      return {
-        order: await tx.storeOrder.findFirstOrThrow({
-          where: { id, tenantId },
-          include: { store: { select: { id: true, name: true, logoUpdatedAt: true } }, contact: { select: { id: true, name: true, address: true } } },
-        }),
-        contactId: found.contactId,
-        instanceId: found.store.whatsappInstanceId,
-      };
+      await discardPendingCustomerNotices(tx, { tenantId, orderId: id }, 'ORDER_STATUS_CHANGED');
+      const order = await tx.storeOrder.findFirstOrThrow({
+        where: { id, tenantId },
+        include: { store: { select: { id: true, name: true, logoUpdatedAt: true } }, contact: { select: { id: true, name: true, address: true } } },
+      });
+      const contact = STATUS_MESSAGES[status] && order.contactId
+        ? await tx.contact.findFirst({ where: { id: order.contactId, tenantId }, select: { id: true, phone: true } })
+        : null;
+      const notification = await queueCustomerNotice(tx, {
+        tenantId, orderId: id, statusChangeId: change.id, orderStatus: status, contact,
+        whatsappInstanceId: found.store.whatsappInstanceId, attendanceEnabled,
+      });
+      return { order, notification };
     });
     this.realtime.emitToTenant(tenantId, 'store-order.updated', {});
-    const notification = await this.notifyOrderContact(id, status, contactId, instanceId);
-    return { ...order, statusNotification: { ...notification, message: `Status atualizado. ${notification.message}` } };
+    const statusNotification = this.reportCustomerNotice(id, status, notification);
+    return { ...order, statusNotification: { ...statusNotification, message: `Status atualizado. ${statusNotification.message}` } };
   }
 
   async updateContact(id: string, contactId: string, uberDelivery?: boolean) {
     const { tenantId } = this.tenantContext.requireContext();
-    const { scope, filter, canViewUberDeliveries } = await this.currentOrderAccess();
-    const { order, contactChanged, deliveryChanged, instanceId } = await this.prisma.$transaction(async (tx) => {
+    const [{ scope, filter, canViewUberDeliveries }, attendanceEnabled] = await Promise.all([
+      this.currentOrderAccess(),
+      this.modules.isEnabled(tenantId, MODULE_KEYS.ATTENDANCE),
+    ]);
+    const { order, contactChanged, deliveryChanged, notification } = await this.prisma.$transaction(async (tx) => {
       const [found, contact] = await Promise.all([
         tx.storeOrder.findFirst({
           where: { id, tenantId, AND: [filter] },
@@ -502,7 +536,7 @@ export class StoreOrdersService {
         }),
         tx.contact.findFirst({
           where: { id: contactId, tenantId, AND: [this.storeAccess.contactFilter(scope)] },
-          select: { id: true, name: true },
+          select: { id: true, name: true, phone: true },
         }),
       ]);
       if (!found) throw new AppException('ORDER_NOT_FOUND', 'Pedido não encontrado.', 404);
@@ -523,6 +557,21 @@ export class StoreOrdersService {
           throw new AppException('ORDER_CONTACT_CONFLICT', 'O pedido foi alterado por outro usuário. Atualize e tente novamente.', 409);
         }
       }
+      let notification: QueuedCustomerNotice | null = null;
+      if (contactChanged) {
+        await discardPendingCustomerNotices(tx, { tenantId, orderId: id, contactId: { not: contact.id } }, 'ORDER_CONTACT_CHANGED');
+        const change = STATUS_MESSAGES[found.status]
+          ? await tx.storeOrderStatusChange.findFirst({
+            where: { tenantId, orderId: id, status: found.status },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            select: { id: true },
+          })
+          : null;
+        notification = await queueCustomerNotice(tx, {
+          tenantId, orderId: id, statusChangeId: change?.id ?? null, orderStatus: found.status, contact,
+          whatsappInstanceId: found.store.whatsappInstanceId, attendanceEnabled,
+        });
+      }
       return {
         order: await tx.storeOrder.findFirstOrThrow({
           where: { id, tenantId, ...(contactChanged || deliveryChanged ? {} : { AND: [filter] }) },
@@ -530,13 +579,13 @@ export class StoreOrdersService {
         }),
         contactChanged,
         deliveryChanged,
-        instanceId: found.store.whatsappInstanceId,
+        notification,
       };
     });
     if (contactChanged || deliveryChanged) this.realtime.emitToTenant(tenantId, 'store-order.updated', {});
-    const notification = contactChanged ? await this.notifyOrderContact(id, order.status, contactId, instanceId) : null;
-    const contactNotification = notification
-      ? { ...notification, message: `Contato vinculado. ${notification.message}` }
+    const reported = notification ? this.reportCustomerNotice(id, order.status, notification) : null;
+    const contactNotification = reported
+      ? { ...reported, message: `Contato vinculado. ${reported.message}` }
       : { status: 'SKIPPED' as const, message: deliveryChanged
         ? 'Tipo de entrega atualizado.'
         : 'Este contato já estava vinculado. Nenhum aviso foi reenviado.' };
@@ -566,56 +615,9 @@ export class StoreOrdersService {
     }
   }
 
-  private async notifyOrderContact(
-    orderId: string,
-    status: StoreOrderStatus,
-    contactId: string | null,
-    instanceId: string | null,
-  ): Promise<OrderNotification> {
-    const text = STATUS_MESSAGES[status];
-    if (!text) {
-      return { status: 'SKIPPED', message: 'Os avisos são enviados nos status Separado e Em rota.' };
-    }
-    if (!contactId) {
-      this.logger.warn('store-order.status-message.failed', { orderId, status, code: 'ORDER_CONTACT_REQUIRED' });
-      return { status: 'FAILED', message: 'O aviso não foi enviado: vincule um contato ao pedido.' };
-    }
-    if (!instanceId) {
-      this.logger.warn('store-order.status-message.failed', { orderId, status, code: 'STORE_WHATSAPP_REQUIRED' });
-      return { status: 'FAILED', message: 'O aviso não foi enviado: configure o WhatsApp da loja em Configurações > Lojas.' };
-    }
-    const member = this.tenantContext.requireContext();
-    try {
-      if (!(await this.modules.isEnabled(member.tenantId, MODULE_KEYS.ATTENDANCE)) ||
-        !(await this.modules.isAllowedForMember(member, MODULE_KEYS.ATTENDANCE))) {
-        this.logger.warn('store-order.status-message.failed', { orderId, status, code: 'ATTENDANCE_UNAVAILABLE' });
-        return { status: 'FAILED', message: 'O aviso não foi enviado: o módulo Atendimento não está disponível para este usuário ou organização.' };
-      }
-      const conversation = await this.conversations.startFromContact({ contactId, whatsappInstanceId: instanceId });
-      const sent = await this.processing.sendStoredTextToConversation({
-        tenantId: member.tenantId,
-        conversationId: conversation.id,
-        text,
-        metadata: { storeOrderId: orderId, storeOrderStatus: status },
-      });
-      if (sent.status !== MessageStatus.SENT) {
-        this.logger.warn('store-order.status-message.failed', { orderId, status, messageId: sent.messageId, code: sent.errorCode });
-        return { status: 'FAILED', message: 'O aviso não foi enviado. Verifique a mensagem no Atendimento antes de tentar novamente.' };
-      }
-      this.logger.log('store-order.status-message.sent', { orderId, status, messageId: sent.messageId });
-      return { status: 'SENT', message: 'Aviso do status atual enviado ao WhatsApp.' };
-    } catch (error) {
-      this.logger.warn('store-order.status-message.failed', {
-        orderId, status, code: error instanceof AppException ? error.code : 'SEND_FAILED',
-      });
-      const reasons: Record<string, string> = {
-        CONTACT_PHONE_REQUIRED: 'O contato precisa ter um telefone cadastrado.',
-        WHATSAPP_INSTANCE_NOT_CONNECTED: 'O WhatsApp da loja está desconectado. Conecte-o em Configurações > WhatsApp.',
-        WHATSAPP_INSTANCE_NOT_FOUND: 'O WhatsApp configurado na loja não está disponível para este usuário.',
-        CONTACT_NOT_FOUND: 'O contato não está disponível para este usuário.',
-      };
-      const reason = error instanceof AppException ? reasons[error.code] : undefined;
-      return { status: 'FAILED', message: `O aviso não foi enviado. ${reason ?? 'Verifique o telefone do contato e a conexão do WhatsApp da loja.'}` };
-    }
+  private reportCustomerNotice(orderId: string, status: StoreOrderStatus, notice: QueuedCustomerNotice): OrderNotification {
+    if (notice.status === 'FAILED') this.logger.warn('store-order.customer-notice.not-queued', { orderId, status, code: notice.code });
+    else if (notice.status === 'QUEUED') this.logger.log('store-order.customer-notice.queued', { orderId, status });
+    return { status: notice.status, message: notice.message };
   }
 }

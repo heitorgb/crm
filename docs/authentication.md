@@ -74,6 +74,13 @@ Claims mínimas:
   `(userId, tenantId)` e usa os dados do banco. `role` e `membershipId` adulterados no token são
   ignorados; usuário/membership inativos perdem acesso imediatamente.
 
+## Reconexão no navegador
+
+Uma falha de conexão do realtime atualiza o indicador de conexão. A renovação automática
+motivada por esse erro ocorre quando o access token atual está próximo de expirar ou expirou.
+Eventos de sockets substituídos são ignorados, inclusive após logout e troca de sessão.
+A recuperação após recarregar a página continua usando o cookie HttpOnly de refresh.
+
 ## Refresh token
 
 - **Opaco** (`randomBytes(48)`), não é JWT.

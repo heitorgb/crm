@@ -69,7 +69,7 @@ export class BullmqJobQueue implements JobQueue, OnModuleDestroy {
     await this.queue.upsertJobScheduler(
       `${name}:schedule`,
       { every: everyMs },
-      { name, data: payload },
+      { name, data: payload, opts: { removeOnComplete: true, removeOnFail: 200 } },
     );
   }
 

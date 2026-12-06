@@ -19,6 +19,13 @@ export function useOrganization() {
 
 export function useMembers() {
   return useQuery({
+    queryKey: [...settingsKeys.all, 'member-options'],
+    queryFn: () => settingsService.memberOptions(),
+  });
+}
+
+export function useManagedMembers() {
+  return useQuery({
     queryKey: settingsKeys.members,
     queryFn: () => settingsService.listMembers(),
   });

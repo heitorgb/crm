@@ -39,6 +39,7 @@ import type {
 } from './dto/conversation.dto.js';
 
 export interface ConversationLastMessageView {
+  type: MessageType;
   content: string | null;
   direction: MessageDirection;
   status: MessageStatus;
@@ -86,7 +87,7 @@ const CONVERSATION_INCLUDE = {
   messages: {
     take: 1,
     orderBy: { occurredAt: 'desc' as const },
-    select: { content: true, direction: true, status: true, senderName: true, occurredAt: true },
+    select: { type: true, content: true, direction: true, status: true, senderName: true, occurredAt: true },
   },
   tags: { select: { tag: { select: { id: true, name: true, color: true } } } },
 } satisfies Prisma.ConversationInclude;
@@ -1020,6 +1021,7 @@ function toConversationView(
     lastMessageAt: conversation.lastMessageAt,
     lastMessage: lastMessage
       ? {
+          type: lastMessage.type,
           content: lastMessage.content,
           direction: lastMessage.direction,
           status: lastMessage.status,

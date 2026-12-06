@@ -19,9 +19,9 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
-import { useWhatsAppInstances } from '@/features/whatsapp/queries';
+import { useWhatsAppChannels } from '@/features/whatsapp/queries';
 import type { BillingSettings } from '@/types/billing';
-import type { WhatsAppInstance } from '@/types/whatsapp';
+import type { WhatsAppChannel } from '@/types/whatsapp';
 import { parseOffsets, reminderScheduleExplanation, resolveBillingError, serializeOffsets } from './billing-utils';
 import { useBillingSettings, useUpdateBillingSettings } from './queries';
 
@@ -32,7 +32,7 @@ interface BillingSettingsDialogProps {
 
 export function BillingSettingsDialog({ open, onOpenChange }: BillingSettingsDialogProps) {
   const settings = useBillingSettings();
-  const instances = useWhatsAppInstances({ perPage: 50, active: true });
+  const instances = useWhatsAppChannels({ perPage: 50, active: true });
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -67,7 +67,7 @@ export function BillingSettingsDialog({ open, onOpenChange }: BillingSettingsDia
 
 interface BillingSettingsFormProps {
   settings: BillingSettings;
-  instances: WhatsAppInstance[];
+  instances: WhatsAppChannel[];
   onDone: () => void;
 }
 

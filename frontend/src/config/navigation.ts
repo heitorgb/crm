@@ -33,6 +33,7 @@ export interface NavItem {
   icon: LucideIcon;
   platformAdminOnly?: boolean;
   moduleKey?: string;
+  adminOnly?: boolean;
 }
 
 export interface NavGroup {
@@ -151,14 +152,14 @@ export const settingsNavigation: NavGroup = {
   icon: Settings,
   items: [
     { title: 'Organização', to: '/configuracoes', icon: Building2 },
-    { title: 'Equipe', to: '/configuracoes?tab=team', icon: Users },
+    { title: 'Equipe', to: '/configuracoes?tab=team', icon: Users, adminOnly: true },
     { title: 'Aparência', to: '/configuracoes?tab=appearance', icon: Palette },
     { title: 'Atendimento', to: '/configuracoes?tab=attendance', icon: Headset },
     { title: 'Notificações', to: '/configuracoes?tab=notifications', icon: Bell },
-    { title: 'WhatsApp', to: '/configuracoes?tab=whatsapp', icon: Smartphone },
+    { title: 'WhatsApp', to: '/configuracoes?tab=whatsapp', icon: Smartphone, adminOnly: true },
     { title: 'Lojas', to: '/configuracoes?tab=stores', icon: Store, moduleKey: MODULE_KEYS.DELIVERIES },
     { title: 'Menu Personalizado', to: '/configuracoes?tab=menu', icon: Menu },
-    { title: 'IA', to: '/configuracoes?tab=ai', icon: Sparkles },
+    { title: 'IA', to: '/configuracoes?tab=ai', icon: Sparkles, adminOnly: true },
   ],
 };
 

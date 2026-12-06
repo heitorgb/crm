@@ -30,7 +30,7 @@ import {
 } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { useAiSettings, useFormalizeMessage } from '@/features/ai/queries';
+import { useAiAvailability, useFormalizeMessage } from '@/features/ai/queries';
 import { useQuickReplies } from '@/features/quick-replies/queries';
 import { ApiError } from '@/lib/api-client';
 import { useDebouncedValue } from '@/lib/use-debounced-value';
@@ -123,7 +123,7 @@ export function MessageComposer({
   const sendMedia = useSendConversationMedia();
   const showAgentName = useAttendanceStore((state) => state.showAgentName);
   const setShowAgentName = useAttendanceStore((state) => state.setShowAgentName);
-  const aiSettings = useAiSettings();
+  const aiSettings = useAiAvailability();
   const formalize = useFormalizeMessage();
   const aiAvailable = aiSettings.data?.available === true;
   const busy = sendMessage.isPending || sendMedia.isPending || aiBusy;

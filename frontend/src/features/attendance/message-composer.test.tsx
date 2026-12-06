@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MessageComposer } from './message-composer';
-import { useAiSettings, useFormalizeMessage } from '@/features/ai/queries';
+import { useAiAvailability, useFormalizeMessage } from '@/features/ai/queries';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { ApiError } from '@/lib/api-client';
 import {
@@ -19,7 +19,7 @@ vi.mock('./queries', () => ({
 }));
 
 vi.mock('@/features/ai/queries', () => ({
-  useAiSettings: vi.fn(),
+  useAiAvailability: vi.fn(),
   useFormalizeMessage: vi.fn(),
 }));
 
@@ -78,7 +78,7 @@ beforeEach(() => {
   sendMessageMutate = vi.fn().mockResolvedValue(undefined);
   sendMediaMutate = vi.fn().mockResolvedValue(undefined);
   formalizeMutate = vi.fn().mockResolvedValue({ text: 'Texto reformulado.' });
-  vi.mocked(useAiSettings).mockReturnValue({
+  vi.mocked(useAiAvailability).mockReturnValue({
     data: { available: false },
     isPending: false,
   } as never);
@@ -274,7 +274,7 @@ describe('MessageComposer AI formalization', () => {
   });
 
   it('formalizes the full composer text without sending the message', async () => {
-    vi.mocked(useAiSettings).mockReturnValue({
+    vi.mocked(useAiAvailability).mockReturnValue({
       data: { available: true },
       isPending: false,
     } as never);
@@ -294,7 +294,7 @@ describe('MessageComposer AI formalization', () => {
   });
 
   it('restores the exact original text when undoing the formalization', async () => {
-    vi.mocked(useAiSettings).mockReturnValue({
+    vi.mocked(useAiAvailability).mockReturnValue({
       data: { available: true },
       isPending: false,
     } as never);
@@ -322,7 +322,7 @@ describe('MessageComposer AI formalization', () => {
   });
 
   it('keeps the original text and shows a friendly error when formalization fails', async () => {
-    vi.mocked(useAiSettings).mockReturnValue({
+    vi.mocked(useAiAvailability).mockReturnValue({
       data: { available: true },
       isPending: false,
     } as never);

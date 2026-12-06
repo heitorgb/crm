@@ -23,10 +23,13 @@ export interface WhatsAppInstance {
   connectionObservedAt: string | null;
   active: boolean;
   hasCredentials: boolean;
+  storeOrderNoticeIntervalSeconds: number;
   historySync: WhatsAppHistorySync;
   createdAt: string;
   updatedAt: string;
 }
+
+export type WhatsAppChannel = Pick<WhatsAppInstance, 'id' | 'name' | 'phone' | 'status' | 'active' | 'historySync'>;
 
 export interface WhatsAppQuota {
   used: number;
@@ -70,6 +73,7 @@ export interface WhatsAppInstanceInput {
   phone?: string | null;
   credentials?: WhatsAppCredentialsInput;
   active?: boolean;
+  storeOrderNoticeIntervalSeconds?: number;
 }
 
 export interface WhatsAppInstanceUpdateInput {
@@ -77,4 +81,5 @@ export interface WhatsAppInstanceUpdateInput {
   phone?: string | null;
   active?: boolean;
   credentials?: WhatsAppCredentialsInput;
+  storeOrderNoticeIntervalSeconds?: number;
 }

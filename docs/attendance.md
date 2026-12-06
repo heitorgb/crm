@@ -328,7 +328,7 @@ CRM (sem dependências novas). A tela é **full-bleed**: `MainContent` deixa de 
 (sem card externo nem *page header*), com rolagem independente na lista e no histórico.
 
 - **Lista (esquerda)**: busca, filtros por loja, instância e status, avatar, prévia da última mensagem
-  (com remetente em grupos e rótulo "Mídia" quando não há texto), horário relativo (Hoje/Ontem/data)
+  (com remetente em grupos, rótulo **Áudio** e microfone para mensagens de áudio, e "Mídia" para os demais anexos sem texto), horário relativo (Hoje/Ontem/data)
   e indicadores de status/grupo/instância. Estados de carregamento (skeleton), erro (com retry) e
   lista vazia. O cabeçalho agrupa os ícones de busca, filtros e arquivadas. A busca abre um campo
   fixo logo abaixo. O ícone de arquivadas alterna entre a caixa de entrada e as arquivadas.

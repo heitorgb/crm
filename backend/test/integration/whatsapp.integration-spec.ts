@@ -5530,6 +5530,11 @@ describe('WhatsApp attendance (integration)', () => {
       });
       expect(attachment.mimeType).toContain('audio/ogg');
       expect(attachment.storageKey.endsWith('.ogg')).toBe(true);
+      const conversations = await app.inject({ method: 'GET', url: '/api/conversations', headers: authHeaders(ownerA) });
+      expect(conversations.statusCode).toBe(200);
+      expect(conversations.json().data).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: message.conversationId, lastMessage: expect.objectContaining({ type: 'AUDIO' }) }),
+      ]));
     });
 
     it('marks inbound media larger than the limit', async () => {

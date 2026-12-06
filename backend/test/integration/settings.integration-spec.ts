@@ -363,6 +363,25 @@ describe('Profile and settings (integration)', () => {
       expect(response.json().code).toBe('LAST_OWNER_REQUIRED');
     });
 
+    it('restricts team data to administrators and exposes only CRM assignment options to regular users', async () => {
+      const tenant = await seedTenant(harness.app, prisma, { name: 'PrivateTeam' });
+      const user = await seedMember(harness.app, prisma, tenant.tenantId, { name: 'Member', role: 'USER' });
+      const admin = await seedMember(harness.app, prisma, tenant.tenantId, { name: 'Admin', role: 'ADMIN' });
+      const foreign = await seedTenant(harness.app, prisma, { name: 'OtherTeam' });
+      seeded.push(tenant, user, admin, foreign);
+      const get = (actor: SeededTenant, path: string) => harness.app.inject({ method: 'GET', url: path, headers: authHeaders(actor) });
+      expect((await get(user, '/api/members')).statusCode).toBe(403);
+      expect((await get(admin, '/api/members')).statusCode).toBe(200);
+      expect((await get(tenant, '/api/members')).statusCode).toBe(200);
+      const options = await get(user, '/api/members/options');
+      expect(options.statusCode).toBe(200);
+      expect(options.json()).toHaveLength(3);
+      expect(options.json()).toContainEqual({ id: user.membershipId, name: 'Member' });
+      for (const member of options.json()) expect(Object.keys(member).sort()).toEqual(['id', 'name']);
+      await prisma.tenantUser.update({ where: { id: user.membershipId }, data: { moduleAccessRestricted: true } });
+      expect((await get(user, '/api/members/options')).statusCode).toBe(403);
+    });
+
     it('forbids a regular user from managing members', async () => {
       const tenant = await seedTenant(harness.app, prisma, { name: 'TeamUser' });
       seeded.push(tenant);

@@ -67,8 +67,16 @@ describe('Store-restricted member access (integration)', () => {
     expect((await app.inject({ method: 'GET', url: `/api/conversations/${theirs.conversation.id}`, headers: authHeaders(clerk) })).statusCode).toBe(404);
     expect((await app.inject({ method: 'GET', url: `/api/conversations/${theirs.conversation.id}/messages`, headers: authHeaders(clerk) })).statusCode).toBe(404);
 
-    const instances = await app.inject({ method: 'GET', url: '/api/whatsapp/instances', headers: authHeaders(clerk) });
+    const instances = await app.inject({ method: 'GET', url: '/api/whatsapp/instances/channels', headers: authHeaders(clerk) });
+    expect(instances.statusCode).toBe(200);
     expect(instances.json().data.map((instance: { id: string }) => instance.id)).toEqual([mine.instance.id]);
+    for (const field of ['instanceName', 'externalInstanceId', 'hasCredentials', 'statusReason', 'connectionObservedAt']) {
+      expect(instances.json().data[0]).not.toHaveProperty(field);
+    }
+    for (const path of ['/api/whatsapp/instances', '/api/whatsapp/instances/quota', `/api/whatsapp/instances/${mine.instance.id}`]) {
+      expect((await app.inject({ method: 'GET', url: path, headers: authHeaders(clerk) })).statusCode).toBe(403);
+      expect((await app.inject({ method: 'GET', url: path, headers: authHeaders(owner) })).statusCode).toBe(200);
+    }
 
     const ownerConversations = await app.inject({ method: 'GET', url: '/api/conversations', headers: authHeaders(owner) });
     expect(ownerConversations.json().data).toHaveLength(2);

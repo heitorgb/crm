@@ -11,7 +11,9 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
+import { useEnabledModules } from '@/features/modules/queries';
 import { ApiError } from '@/lib/api-client';
+import { MODULE_KEYS } from '@/types/modules';
 import type { WhatsAppInstance } from '@/types/whatsapp';
 import { useCreateWhatsAppInstance, useUpdateWhatsAppInstance } from './queries';
 
@@ -24,11 +26,13 @@ interface WhatsAppInstanceFormProps {
 export function WhatsAppInstanceForm({ open, onOpenChange, instance }: WhatsAppInstanceFormProps) {
   const createInstance = useCreateWhatsAppInstance();
   const updateInstance = useUpdateWhatsAppInstance();
+  const deliveriesEnabled = useEnabledModules().data?.includes(MODULE_KEYS.DELIVERIES) === true;
 
   const [name, setName] = useState(instance?.name ?? '');
   const [instanceName, setInstanceName] = useState(instance?.instanceName ?? '');
   const [phone, setPhone] = useState(instance?.phone ?? '');
   const [active, setActive] = useState(instance?.active ?? true);
+  const [noticeInterval, setNoticeInterval] = useState(String(instance?.storeOrderNoticeIntervalSeconds ?? 10));
   const [apiKey, setApiKey] = useState('');
   const [webhookSecret, setWebhookSecret] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -45,6 +49,18 @@ export function WhatsAppInstanceForm({ open, onOpenChange, instance }: WhatsAppI
       setError('Informe o instanceName usado na Evolution API.');
       return;
     }
+    const storeOrderNoticeIntervalSeconds = Number(noticeInterval);
+    if (
+      deliveriesEnabled &&
+      (noticeInterval.trim() === '' ||
+        !Number.isInteger(storeOrderNoticeIntervalSeconds) ||
+        storeOrderNoticeIntervalSeconds < 5 ||
+        storeOrderNoticeIntervalSeconds > 600)
+    ) {
+      setError('Informe um intervalo entre avisos de 5 a 600 segundos.');
+      return;
+    }
+    const noticeSettings = deliveriesEnabled ? { storeOrderNoticeIntervalSeconds } : {};
 
     const credentials =
       apiKey.trim().length > 0 || webhookSecret.trim().length > 0
@@ -62,6 +78,7 @@ export function WhatsAppInstanceForm({ open, onOpenChange, instance }: WhatsAppI
             name: name.trim(),
             phone: phone.trim() || null,
             active,
+            ...noticeSettings,
             ...(credentials ? { credentials } : {}),
           },
         });
@@ -71,6 +88,7 @@ export function WhatsAppInstanceForm({ open, onOpenChange, instance }: WhatsAppI
           instanceName: instanceName.trim(),
           phone: phone.trim() || null,
           active,
+          ...noticeSettings,
           ...(credentials ? { credentials } : {}),
         });
       }
@@ -127,6 +145,25 @@ export function WhatsAppInstanceForm({ open, onOpenChange, instance }: WhatsAppI
               </div>
             </div>
           </div>
+
+          {deliveriesEnabled ? (
+            <FormField
+              id="wa-notice-interval"
+              label="Intervalo entre avisos de pedidos (segundos)"
+              description="Tempo mínimo entre os avisos de Separado e Em rota enviados por este WhatsApp. Aceita de 5 a 600 segundos."
+            >
+              <Input
+                id="wa-notice-interval"
+                type="number"
+                inputMode="numeric"
+                min={5}
+                max={600}
+                step={1}
+                value={noticeInterval}
+                onChange={(event) => setNoticeInterval(event.target.value)}
+              />
+            </FormField>
+          ) : null}
 
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField

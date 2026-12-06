@@ -203,7 +203,7 @@ describe('Novo pedido manual', () => {
 
 describe('Vínculo do contato ao pedido', () => {
   it.each([
-    ['SENT', 'Contato vinculado e aviso do status atual enviado ao WhatsApp.', 'status'],
+    ['QUEUED', 'Contato vinculado. Aviso na fila de envio pelo WhatsApp da loja.', 'status'],
     ['FAILED', 'Contato vinculado, mas o aviso não foi enviado.', 'alert'],
     ['SKIPPED', 'Contato vinculado. Os avisos são enviados nos status Separado e Em rota.', 'status'],
   ])('shows the %s notification result without losing the saved contact', async (status, message, role) => {
@@ -278,7 +278,7 @@ it('edita uma quantidade pela peça e cor e exibe a exclusão confirmada pela lo
 
 describe('Aviso ao mudar o status do pedido', () => {
   it.each([
-    ['SENT', 'Status atualizado. Aviso do status atual enviado ao WhatsApp.', 'status'],
+    ['QUEUED', 'Status atualizado. Aviso na fila de envio pelo WhatsApp da loja.', 'status'],
     ['FAILED', 'Status atualizado. O aviso não foi enviado: configure o WhatsApp da loja em Configurações > Lojas.', 'alert'],
   ])('keeps the updated order visible with the %s sending outcome', async (status, message, role) => {
     const order = {
@@ -332,7 +332,7 @@ describe('Movimentação de pedidos em lote', () => {
     ['SEPARANDO', 'SEPARADO', 'Separado'],
     ['SEPARADO', 'EM_ROTA', 'Em rota'],
   ])('uses the status endpoint for every selected order moving from %s to %s', async (before, status, label) => {
-    mocks.updateStatus.mockResolvedValue({ status, statusNotification: { status: 'SENT' } });
+    mocks.updateStatus.mockResolvedValue({ status, statusNotification: { status: 'QUEUED' } });
     await enterSelection([{ ...ana, status: before }, { ...bia, status: before }, { ...caio, status: before }]);
     fireEvent.click(screen.getByRole('checkbox', { name: /Ana/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /Bia/ }));
@@ -341,7 +341,7 @@ describe('Movimentação de pedidos em lote', () => {
     fireEvent.change(destination, { target: { value: status } });
     fireEvent.click(screen.getByRole('button', { name: 'Mover pedidos' }));
 
-    expect(await screen.findByText('Pedidos atualizados: 2 de 2. Avisos enviados: 2.')).toBeTruthy();
+    expect(await screen.findByText('Pedidos atualizados: 2 de 2. Avisos na fila: 2.')).toBeTruthy();
     expect(mocks.updateStatus.mock.calls).toEqual([
       [{ method: 'PATCH', body: { status } }, '/store-orders/order-1/status'],
       [{ method: 'PATCH', body: { status } }, '/store-orders/order-2/status'],
@@ -383,16 +383,16 @@ describe('Movimentação de pedidos em lote', () => {
 
   it('reports notification and update failures separately and retries only the unconfirmed order', async () => {
     mocks.updateStatus
-      .mockResolvedValueOnce({ status: 'SEPARADO', statusNotification: { status: 'SENT' } })
-      .mockResolvedValueOnce({ status: 'SEPARADO', statusNotification: { status: 'FAILED', message: 'O WhatsApp da loja está desconectado.' } })
+      .mockResolvedValueOnce({ status: 'SEPARADO', statusNotification: { status: 'QUEUED' } })
+      .mockResolvedValueOnce({ status: 'SEPARADO', statusNotification: { status: 'FAILED', message: 'O contato precisa ter um telefone cadastrado.' } })
       .mockRejectedValueOnce(new Error('O pedido foi alterado por outro usuário.'))
-      .mockResolvedValueOnce({ status: 'SEPARADO', statusNotification: { status: 'SENT' } });
+      .mockResolvedValueOnce({ status: 'SEPARADO', statusNotification: { status: 'QUEUED' } });
     await enterSelection([ana, bia, caio].map((order) => ({ ...order, status: 'SEPARANDO' })));
     fireEvent.click(screen.getByRole('button', { name: 'Selecionar todos da lista' }));
     fireEvent.change(screen.getByRole('combobox', { name: 'Status de destino' }), { target: { value: 'SEPARADO' } });
     fireEvent.click(screen.getByRole('button', { name: 'Mover pedidos' }));
 
-    const summary = 'Pedidos atualizados: 2 de 3. Avisos enviados: 1. Falhas: 2.';
+    const summary = 'Pedidos atualizados: 2 de 3. Avisos na fila: 1. Falhas: 2.';
     expect(await screen.findByText(summary)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Fechar confirmação' }));
     expect(screen.queryByText(summary)).toBeNull();
@@ -400,14 +400,14 @@ describe('Movimentação de pedidos em lote', () => {
     const dialog = screen.getByRole('dialog', { name: 'Falhas do último lote' });
     const issues = within(dialog).getByRole('list', { name: 'Falhas na operação em lote' });
     expect(issues.textContent).toContain('Bia · Loja · #102');
-    expect(issues.textContent).toContain('O WhatsApp da loja está desconectado.');
+    expect(issues.textContent).toContain('O contato precisa ter um telefone cadastrado.');
     expect(issues.textContent).toContain('Caio · Loja · #103');
     expect(issues.textContent).toContain('Atualização não confirmada.');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Fechar' }));
     expect(screen.getAllByRole('checkbox', { checked: true })).toEqual([screen.getByRole('checkbox', { name: /Caio/ })]);
 
     fireEvent.click(screen.getByRole('button', { name: 'Mover pedidos' }));
-    expect(await screen.findByText('Pedidos atualizados: 1 de 1. Avisos enviados: 1.')).toBeTruthy();
+    expect(await screen.findByText('Pedidos atualizados: 1 de 1. Avisos na fila: 1.')).toBeTruthy();
     expect(mocks.updateStatus).toHaveBeenCalledTimes(4);
     expect(mocks.updateStatus).toHaveBeenLastCalledWith(
       { method: 'PATCH', body: { status: 'SEPARADO' } }, '/store-orders/order-3/status',
@@ -463,6 +463,46 @@ it('flags orders that are still waiting for separation after the reminder', asyn
   render(<MemoryRouter><QueryClientProvider client={queryClient}><StoreOrdersPage /></QueryClientProvider></MemoryRouter>);
   expect(within(await screen.findByRole('button', { name: /Ana/ })).getByText('Atrasado')).toBeTruthy();
   expect(within(screen.getByRole('button', { name: /Bia/ })).queryByText('Atrasado')).toBeNull();
+});
+
+it('flags a customer notice that was not sent and lists the notice history in the detail', async () => {
+  const order = {
+    id: 'order-1', externalOrderId: '123', customerName: 'Ana', orderText: null, uberDelivery: false,
+    status: 'EM_ROTA', approvedAt: '2026-11-05T12:00:00.000Z', enteredRouteAt: '2026-11-05T12:20:00.000Z',
+    deliveryDueAt: null, deliveryConfirmationMode: 'MANUAL', deliveryConfirmationSource: null,
+    store: { id: 'store-1', name: 'Loja', logoUpdatedAt: null }, contact: { id: 'contact-1', name: 'Ana', address: null },
+    customerNoticeFailed: true,
+  };
+  const notice = { attempts: 1, nextAttemptAt: '2026-11-05T12:21:00.000Z', sentAt: null, reason: null };
+  const time = (value: string) => new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' }).format(new Date(value));
+  mocks.listOrders.mockResolvedValue({ data: [order, {
+    ...order, id: 'order-2', externalOrderId: '124', customerName: 'Bia', contact: { id: 'contact-2', name: 'Bia', address: null },
+    customerNoticeFailed: false,
+  }], counts: { EM_ROTA: 2 } });
+  mocks.getOrder.mockResolvedValue({ ...order, items: null, totalAmount: null, customerNotices: [
+    { ...notice, id: 'notice-6', orderStatus: 'EM_ROTA', status: 'FAILED', attempts: 3, reason: 'O WhatsApp não respondeu após 3 tentativas.' },
+    { ...notice, id: 'notice-5', orderStatus: 'EM_ROTA', status: 'PENDING', nextAttemptAt: '2026-11-05T12:22:00.000Z' },
+    { ...notice, id: 'notice-4', orderStatus: 'EM_ROTA', status: 'PENDING', attempts: 0 },
+    { ...notice, id: 'notice-3', orderStatus: 'EM_ROTA', status: 'PROCESSING' },
+    { ...notice, id: 'notice-2', orderStatus: 'SEPARADO', status: 'SENT', sentAt: '2026-11-05T12:10:00.000Z' },
+    { ...notice, id: 'notice-1', orderStatus: 'SEPARADO', status: 'DISCARDED', attempts: 0, reason: 'O contato do pedido mudou antes do envio.' },
+  ] });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<MemoryRouter><QueryClientProvider client={queryClient}><StoreOrdersPage /></QueryClientProvider></MemoryRouter>);
+
+  const card = await screen.findByRole('button', { name: /Ana/ });
+  expect(within(card).getByText('Aviso não enviado')).toBeTruthy();
+  expect(within(screen.getByRole('button', { name: /Bia/ })).queryByText('Aviso não enviado')).toBeNull();
+  fireEvent.click(card);
+  const notices = await screen.findByRole('region', { name: 'Avisos ao cliente' });
+  expect(within(notices).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+    'Em rota · Não enviado. O WhatsApp não respondeu após 3 tentativas.',
+    `Em rota · Nova tentativa às ${time('2026-11-05T12:22:00.000Z')}`,
+    'Em rota · Na fila',
+    'Em rota · Enviando',
+    `Separado · Enviado às ${time('2026-11-05T12:10:00.000Z')}`,
+    'Separado · Descartado. O contato do pedido mudou antes do envio.',
+  ]);
 });
 
 it('shows delivered orders by tapping the header icon and pages through the history', async () => {

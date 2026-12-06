@@ -1,5 +1,5 @@
 import { AlertCircle, Clock, Loader2, Mic, RotateCcw } from 'lucide-react';
-import { useTranscriptionSettings } from '@/features/ai/queries';
+import { useTranscriptionAvailability } from '@/features/ai/queries';
 import { Button } from '@/components/ui/button';
 import { ApiError } from '@/lib/api-client';
 import { cn } from '@/lib/utils';
@@ -8,7 +8,7 @@ import { useRetryTranscription } from './queries';
 
 export function MessageTranscription({ message }: { message: ConversationMessage }) {
   const retry = useRetryTranscription();
-  const transcriptionSettings = useTranscriptionSettings();
+  const transcriptionSettings = useTranscriptionAvailability();
   const transcription = message.transcription;
   const canRequestTranscription = transcriptionSettings.data?.enabled === true;
 

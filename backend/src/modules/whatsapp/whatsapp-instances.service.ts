@@ -60,6 +60,7 @@ export interface WhatsAppInstanceView {
   active: boolean;
   hasCredentials: boolean;
   historySync: WhatsAppHistorySyncView;
+  storeOrderNoticeIntervalSeconds: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -340,6 +341,17 @@ export class WhatsAppInstancesService implements OnModuleInit {
   }
 
   async list(query: ListWhatsAppInstancesQueryDto): Promise<PageResult<WhatsAppInstanceView>> {
+    return this.listAccessibleInstances(query, false);
+  }
+
+  async listChannels(query: ListWhatsAppInstancesQueryDto) {
+    const page = await this.listAccessibleInstances(query, true);
+    return { ...page, data: page.data.map(({ id, name, phone, status, active, historySync }) => ({
+      id, name, phone, status, active, historySync,
+    })) };
+  }
+
+  private async listAccessibleInstances(query: ListWhatsAppInstancesQueryDto, channels: boolean): Promise<PageResult<WhatsAppInstanceView>> {
     const { tenantId } = this.tenantContext.requireContext();
     const scope = await this.storeAccess.current();
     const where: Prisma.WhatsAppInstanceWhereInput = {
@@ -352,7 +364,7 @@ export class WhatsAppInstancesService implements OnModuleInit {
     if (query.search) {
       where.OR = [
         { name: { contains: query.search, mode: 'insensitive' } },
-        { instanceName: { contains: query.search, mode: 'insensitive' } },
+        ...(channels ? [] : [{ instanceName: { contains: query.search, mode: 'insensitive' as const } }]),
       ];
     }
 
@@ -446,6 +458,7 @@ export class WhatsAppInstancesService implements OnModuleInit {
             phone: normalizeNullableString(dto.phone),
             active: dto.active ?? true,
             credentialsEncrypted: this.encryptCredentials(dto.credentials),
+            storeOrderNoticeIntervalSeconds: dto.storeOrderNoticeIntervalSeconds,
           },
         });
       });
@@ -466,6 +479,9 @@ export class WhatsAppInstancesService implements OnModuleInit {
     if (dto.active !== undefined) data.active = dto.active;
     if (dto.credentials !== undefined) {
       data.credentialsEncrypted = this.encryptCredentials(dto.credentials);
+    }
+    if (dto.storeOrderNoticeIntervalSeconds !== undefined) {
+      data.storeOrderNoticeIntervalSeconds = dto.storeOrderNoticeIntervalSeconds;
     }
 
     try {
@@ -2645,6 +2661,7 @@ function toView(instance: {
   historySyncCompletedAt?: Date | null;
   historySyncUpdatedAt?: Date | null;
   historySyncError?: string | null;
+  storeOrderNoticeIntervalSeconds: number;
   createdAt: Date;
   updatedAt: Date;
 }): WhatsAppInstanceView {
@@ -2669,6 +2686,7 @@ function toView(instance: {
       updatedAt: instance.historySyncUpdatedAt ?? null,
       error: instance.historySyncError ?? null,
     },
+    storeOrderNoticeIntervalSeconds: instance.storeOrderNoticeIntervalSeconds,
     createdAt: instance.createdAt,
     updatedAt: instance.updatedAt,
   };

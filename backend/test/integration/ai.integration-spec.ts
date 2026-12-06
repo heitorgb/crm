@@ -351,7 +351,7 @@ describe('AI settings and formalization (integration)', () => {
     });
   });
 
-  it('allows members to read and formalize but not to change the configuration', async () => {
+  it('restricts settings to administrators and exposes only operational availability to members', async () => {
     await saveSettings(ownerA, {
       provider: 'OPENAI',
       model: 'gpt-6-luna',
@@ -360,8 +360,17 @@ describe('AI settings and formalization (integration)', () => {
     });
 
     const read = await getSettings(userA);
-    expect(read.statusCode).toBe(200);
-    expect(read.json().available).toBe(true);
+    expect(read.statusCode).toBe(403);
+    for (const path of ['/api/ai/catalog', '/api/ai/transcription/catalog', '/api/ai/transcription/settings']) {
+      expect((await app.inject({ method: 'GET', url: path, headers: authHeaders(userA) })).statusCode).toBe(403);
+      expect((await app.inject({ method: 'GET', url: path, headers: authHeaders(ownerA) })).statusCode).toBe(200);
+    }
+    const availability = await app.inject({ method: 'GET', url: '/api/ai/availability', headers: authHeaders(userA) });
+    expect(availability.statusCode).toBe(200);
+    expect(availability.json()).toEqual({ enabled: true, available: true });
+    const transcription = await app.inject({ method: 'GET', url: '/api/ai/transcription/availability', headers: authHeaders(userA) });
+    expect(transcription.statusCode).toBe(200);
+    expect(Object.keys(transcription.json()).sort()).toEqual(['available', 'enabled']);
 
     const update = await saveSettings(userA, {
       provider: 'DEEPSEEK',

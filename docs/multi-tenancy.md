@@ -112,7 +112,8 @@ Um membro `USER` pode ser vinculado a uma ou mais lojas (`tenant_user_stores`, g
   vinculada a essas lojas. Instância sem loja fica oculta para ele.
 - Rotas de conversa por id passam pelo `ConversationAccessGuard`, que responde 404, sem revelar
   que a conversa existe. Listas, contadores, envio em massa, mensagens agendadas, Copiloto e a lista
-  de instâncias aplicam o mesmo filtro no service.
+  de canais operacionais (`GET /api/whatsapp/instances/channels`) aplicam o mesmo filtro no service.
+  A consulta administrativa de instâncias é exclusiva de `OWNER` e `ADMIN`.
 - **Realtime:** eventos de conversa/mensagem usam `RealtimeService.emitConversationEvent`
   (ou `emitToConversationAudience` quando só há o id da conversa) e vão para a sala
   `tenant:{id}:conversations` (acesso total) e `tenant:{id}:instance:{instanceId}`. Ao conectar, o

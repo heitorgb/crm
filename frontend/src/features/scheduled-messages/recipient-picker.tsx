@@ -14,7 +14,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useConversations } from '@/features/attendance/queries';
 import { SenderAvatar } from '@/features/attendance/sender-avatar';
 import { conversationLabel } from '@/features/attendance/attendance-utils';
-import { useWhatsAppInstances } from '@/features/whatsapp/queries';
+import { useWhatsAppChannels } from '@/features/whatsapp/queries';
 import { useDebouncedValue } from '@/lib/use-debounced-value';
 import type { Conversation } from '@/types/attendance';
 
@@ -27,7 +27,7 @@ export function RecipientPicker({ selectedIds, onChange }: RecipientPickerProps)
   const [search, setSearch] = useState('');
   const [instanceId, setInstanceId] = useState('ALL');
   const debouncedSearch = useDebouncedValue(search, 300);
-  const instancesQuery = useWhatsAppInstances({ perPage: 100 });
+  const instancesQuery = useWhatsAppChannels({ perPage: 100 });
   const conversationsQuery = useConversations({
     perPage: 100,
     search: debouncedSearch || undefined,

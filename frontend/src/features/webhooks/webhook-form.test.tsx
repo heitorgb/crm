@@ -7,7 +7,7 @@ import { WebhookForm } from './webhook-form';
 const { update } = vi.hoisted(() => ({ update: vi.fn().mockResolvedValue({}) }));
 
 vi.mock('@/features/whatsapp/queries', () => ({
-  useWhatsAppInstances: () => ({
+  useWhatsAppChannels: () => ({
     data: { data: [{ id: 'instance-1', status: 'CONNECTED', name: 'Atendimento', instanceName: 'atendimento' }] },
   }),
 }));

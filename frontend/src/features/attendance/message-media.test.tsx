@@ -35,6 +35,16 @@ const message: ConversationMessage = {
   transcription: null,
 };
 
+describe('MessageMedia audio loading', () => {
+  afterEach(cleanup);
+
+  it('identifies received audio while its attachment is being prepared', () => {
+    render(<MessageMedia conversationId="conversation-1" message={{ ...message, direction: 'INBOUND', type: 'AUDIO', attachments: [] }} />);
+    expect(screen.getByText('Preparando áudio…')).toBeTruthy();
+    expect(screen.queryByText('Preparando mídia…')).toBeNull();
+  });
+});
+
 describe('MessageMedia object URL lifecycle', () => {
   const revokedUrls: string[] = [];
   let sequence = 0;

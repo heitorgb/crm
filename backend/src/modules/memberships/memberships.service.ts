@@ -149,6 +149,16 @@ export class MembershipsService {
     return members.map(toMemberWithUser);
   }
 
+  async listMemberOptions(): Promise<Array<{ id: string; name: string }>> {
+    const { tenantId } = this.tenantContext.requireContext();
+    const members = await this.prisma.tenantUser.findMany({
+      where: { tenantId, active: true, user: { active: true } },
+      select: { id: true, user: { select: { name: true } } },
+      orderBy: { createdAt: 'asc' },
+    });
+    return members.map(({ id, user }) => ({ id, name: user.name }));
+  }
+
   async readAvatar(membershipId: string): Promise<{ buffer: Buffer; mimeType: string }> {
     const { tenantId } = this.tenantContext.requireContext();
     const membership = await this.prisma.tenantUser.findFirst({

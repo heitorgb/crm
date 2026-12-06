@@ -165,26 +165,77 @@ em [Configurações → Equipe](./modules.md#módulos-por-usuário-implementado)
 | Status ao vincular | Comportamento |
 | --- | --- |
 | Pendente ou Separando | Salva o contato para os próximos avisos, sem enviar mensagem. |
-| Separado | Envia o aviso de que o pedido está separado e pronto para envio. |
-| Em rota | Envia somente o aviso de que o pedido saiu para entrega. |
+| Separado | Coloca na fila o aviso de que o pedido está separado e pronto para envio. |
+| Em rota | Coloca na fila somente o aviso de que o pedido saiu para entrega. |
 | Observação ou Entregue | Salva o vínculo sem enviar aviso. |
 
-O envio usa o WhatsApp vinculado à loja e exige Atendimento disponível para a
-organização e para o membro. A mensagem fica registrada no Atendimento. A resposta
-inclui `contactNotification` (`SENT`, `FAILED` ou `SKIPPED`) e a tela informa o resultado.
-Uma falha de envio preserva o vínculo; ausência de WhatsApp na loja também é informada.
-Repetir o vínculo com o mesmo contato não reenvia a mensagem. Alterações concorrentes
-do pedido são rejeitadas para evitar sobrescrever outro vínculo ou duplicar o aviso.
-Nas mudanças para Separado e Em rota, `PATCH /api/store-orders/:id/status` também
-aguarda o resultado do envio e retorna `statusNotification`. A tela mantém o detalhe
-aberto para informar sucesso ou falha, com o status atualizado. Falta de contato,
-WhatsApp não configurado na loja, telefone ausente e conexão indisponível têm retorno
-explícito; não há envio por outra instância escolhida automaticamente. O envio usa
-o mesmo fluxo registrado no Atendimento utilizado ao vincular o contato. Falhas não
-disparam novas tentativas automáticas nesse fluxo; a mensagem que foi gravada pode ser
-conferida e reenviada pelo Atendimento. Os logs `store-order.status-message.sent` e
-`store-order.status-message.failed` identificam o pedido, o status e o resultado sem
-incluir texto da mensagem, telefone ou credenciais.
+O aviso faz parte da ação em Entregas. Ele usa o WhatsApp vinculado à loja e exige
+Atendimento habilitado na organização. O acesso individual a Atendimento continua necessário
+para abrir o módulo e consultar a mensagem registrada. A resposta inclui `contactNotification`
+(`QUEUED`, `FAILED` ou `SKIPPED`) e a tela informa o resultado. `QUEUED` indica que o aviso
+foi registrado na mesma transação do vínculo; o envio acontece depois, pela
+[fila de avisos ao cliente](#fila-de-avisos-ao-cliente). Falta de contato, WhatsApp não
+configurado na loja, Atendimento desabilitado e telefone ausente retornam `FAILED` sem
+registrar aviso e preservam o vínculo. Não há envio por outra instância escolhida
+automaticamente. Repetir o vínculo com o mesmo contato não registra outro aviso. Alterações
+concorrentes do pedido são rejeitadas para evitar sobrescrever outro vínculo ou duplicar o aviso.
+Nas mudanças para Separado e Em rota, `PATCH /api/store-orders/:id/status` registra o aviso
+da mesma forma e retorna `statusNotification`. A tela mantém o detalhe aberto e informa que
+o aviso está na fila ou o motivo de não ter sido registrado, com o status atualizado.
+
+### Fila de avisos ao cliente
+
+Cada aviso de **Separado** e **Em rota** fica em `store_order_customer_notices`, uma linha por
+mudança de status e contato. Esse registro impede avisar duas vezes a mesma atualização ao mesmo
+contato. Uma nova mudança de status descarta o aviso pendente do pedido, e a troca de contato
+descarta o aviso pendente do contato anterior. Ao voltar para um contato anterior, o aviso é
+registrado de novo somente se ainda não tiver sido enviado a ele.
+
+O job `store-order.customer-notice.dispatch` roda a cada 2 segundos pela fila BullMQ. Cada
+WhatsApp envia um aviso por vez: a vez de envio é reservada de forma atômica em
+`store_order_notice_slots`, e o próximo aviso do mesmo WhatsApp só sai depois do intervalo
+configurado em [Configurações → WhatsApp](./settings.md#whatsapp) (padrão de 10 segundos, de 5
+a 600). WhatsApps diferentes enviam em paralelo, e várias atendentes movendo pedidos ao mesmo
+tempo compartilham a mesma fila. Com o WhatsApp livre, o aviso sai em até 2 segundos. Cada
+pedido gera a própria mensagem, com o texto atual, registrada no Atendimento.
+
+Antes do envio, o serviço confere se o pedido continua no status avisado, com o mesmo contato
+e com o mesmo WhatsApp na loja. Caso contrário, o aviso é descartado (`ORDER_STATUS_CHANGED`,
+`ORDER_CONTACT_CHANGED` ou `STORE_WHATSAPP_CHANGED`). Assim, um aviso de Separado ainda
+pendente não sai depois que o pedido entrou em rota, foi entregue ou foi excluído.
+
+| Resultado do envio | Aviso | Próximo envio pelo WhatsApp |
+| --- | --- | --- |
+| Aceito | Enviado | Após o intervalo |
+| Limite do WhatsApp (HTTP 429) | Até 3 tentativas, com espera de 1 e 2 minutos | Pausa pelo mesmo tempo |
+| Conexão recusada (HTTP 401 ou 403) | Até 3 tentativas, com espera de 15 minutos | Pausa de 15 minutos |
+| Indisponibilidade (HTTP 5xx) | Até 3 tentativas, com espera de 1 e 2 minutos | Após o intervalo |
+| Outra recusa (HTTP 4xx, como número sem WhatsApp) | Não enviado, sem nova tentativa | Após o intervalo |
+| Sem resposta ou tempo esgotado | Não enviado, sem reenvio automático | Após o intervalo |
+| WhatsApp desconectado | Continua na fila, sem gastar tentativa | Aguarda a reconexão |
+
+Cada tentativa registra uma mensagem no Atendimento. Um aviso que passa 6 horas na fila é
+descartado (`NOTICE_EXPIRED`). Um envio interrompido é conferido pela mensagem registrada: se
+o WhatsApp aceitou a mensagem, o aviso fica como enviado; se a mensagem não chegou a ser criada,
+o aviso volta para a fila; nos demais casos, fica como não enviado, sem reenvio automático, para
+evitar duplicidade. Confira a conversa no Atendimento antes de reenviar manualmente.
+
+O detalhe do pedido mostra a seção **Avisos ao cliente** com os cinco avisos mais recentes:
+**Na fila**, **Enviando**, **Enviado às hh:mm**, **Nova tentativa às hh:mm**, **Não enviado** ou
+**Descartado**, com o motivo quando houver. O card exibe o alerta **Aviso não enviado** quando o
+último aviso do status atual falhou ou expirou. `GET /api/store-orders` retorna
+`customerNoticeFailed`, e `GET /api/store-orders/:id` retorna `customerNotices` com `orderStatus`,
+`status`, `attempts`, `queuedAt`, `nextAttemptAt`, `sentAt`, `updatedAt` e `reason`, sem o
+código interno. A tela é atualizada pelo evento `store-order.updated` emitido após cada envio.
+
+Os logs `store-order.customer-notice.queued`, `not-queued`, `sent`, `retry`, `failed` e
+`discarded` identificam o tenant, o pedido, o aviso, o status e o código, sem texto da mensagem,
+telefone ou credenciais.
+
+Implantação: aplique as migrations `20261206120000_whatsapp_store_order_notice_interval` e
+`20261206120100_store_order_customer_notices` e publique a API e o frontend juntos, porque as
+respostas passam de `SENT` para `QUEUED`. Os WhatsApps existentes começam com intervalo de
+10 segundos.
 
 ## Tela de Entregas
 
@@ -228,10 +279,13 @@ No celular, o campo e o botão **Mover** ficam na mesma linha.
 
 **Mover pedidos** chama `PATCH /api/store-orders/:id/status` para cada pedido, com até quatro
 requisições simultâneas. Cada atualização conserva as regras de transição, acesso por loja,
-histórico e os avisos de **Separado** e **Em rota** pelo WhatsApp da loja.
+histórico e o registro dos avisos de **Separado** e **Em rota** na
+[fila do WhatsApp da loja](#fila-de-avisos-ao-cliente), que envia um aviso por vez respeitando
+o intervalo configurado.
 Uma confirmação flutuante mostra por cinco segundos quantos pedidos foram atualizados, quantos
-avisos foram enviados e quantos pedidos tiveram falhas. O ícone **Ver falhas do último lote**
+avisos entraram na fila e quantos pedidos tiveram falhas. O ícone **Ver falhas do último lote**
 no cabeçalho abre os motivos por pedido. Uma falha no aviso preserva a atualização de status.
+Falhas no envio posterior aparecem no card e no detalhe do pedido.
 Somente as atualizações sem confirmação ficam selecionadas para uma nova tentativa.
 
 ### Lembrete de separação
@@ -240,14 +294,14 @@ Em **Configurações → Lojas**, administradores podem definir um prazo de 5 a 
 O prazo conta desde a aprovação do pedido integrado ou desde a criação do pedido manual no CRM.
 A verificação a cada minuto marca como **Atrasado** os pedidos ainda
 em **Pendente** ou **Separando** e tenta enviar o push aos aparelhos elegíveis.
-O WhatsApp usa esse mesmo prazo como intervalo entre avisos. Com 5 minutos configurados, por exemplo,
-o primeiro aviso é devido após 5 minutos da aprovação ou criação, conforme a origem do pedido,
+O WhatsApp usa esse mesmo prazo como intervalo entre avisos de atraso. Com 5 minutos configurados,
+por exemplo, o primeiro aviso de atraso é devido após 5 minutos da aprovação ou criação,
 e o próximo após 5 minutos do último envio,
 enquanto o pedido ainda estiver em **Pendente** ou **Separando**. O prazo em branco
 desativa o lembrete para a loja.
 
 Em **Configurações → Lojas**, a opção **Enviar lembrete de separação pelo WhatsApp**
-pausa ou retoma o envio para cada loja. O intervalo, os destinatários e o histórico ficam
+pausa ou retoma os avisos de pedido novo e de atraso para cada loja. O intervalo, os destinatários e o histórico ficam
 salvos durante a pausa. O selo **Atrasado** e o push do app continuam seguindo o prazo da loja.
 Ao reativar, a próxima verificação considera os pedidos pendentes e o último envio registrado.
 
@@ -261,9 +315,15 @@ ao validar novas escolhas. Somente administradores com acesso
 ao módulo podem consultar a agenda do lembrete (`GET /api/store-orders/stores/:storeId/reminder-contacts`)
 e editar os destinatários. Destinatários já salvos podem ser removidos mesmo com a instância desconectada.
 Ao trocar o WhatsApp vinculado, selecione os destinatários na agenda da nova instância.
-Por verificação, cada destinatário recebe um resumo de até 20 pedidos atrasados naquela loja
-cujo envio está pendente. A mensagem tem um cabeçalho e um bloco por pedido, separado por uma
-linha em branco. Pedidos integrados exibem o número primeiro, seguido do contato vinculado quando
+O pedido aprovado no sistema integrado ou criado manualmente no CRM entra na fila do aviso de
+pedido novo para os destinatários selecionados naquele momento. A próxima verificação envia esse aviso
+uma vez por destinatário, enquanto o pedido estiver dentro do prazo e em **Pendente** ou **Separando**.
+Reenvios do pedido pela integração e mudanças de status, inclusive em lote, não geram novos avisos.
+Quando o prazo vence, o pedido passa a ser elegível ao lembrete de atraso.
+
+Por verificação, cada destinatário recebe uma mensagem por loja com os pedidos novos e os atrasados
+cujo envio está pendente. Cada seção lista até 20 pedidos e informa quantos mais estão incluídos.
+Pedidos integrados exibem o número primeiro, seguido do contato vinculado quando
 houver. Pedidos manuais exibem o nome do cliente primeiro, quando disponível, seguido de
 **Pedido criado manualmente**.
 
@@ -273,7 +333,8 @@ instante da criação. O resumo é enviado em texto, sem o link do CRM e com a p
 desativada. Salvar a lista vazia desativa o envio pelo WhatsApp.
 
 O envio usa a instância ativa e conectada da própria loja. O último envio aceito pela Evolution é
-gravado por pedido e destinatário. Uma instância desconectada deixa o envio pendente até reconectar.
+gravado por pedido, destinatário e tipo de aviso. Uma instância desconectada deixa o envio pendente
+até reconectar, enquanto o pedido estiver elegível.
 Uma falha da Evolution gera nova tentativa para o destinatário afetado após pelo menos um minuto.
 Após três falhas no mesmo aviso, o serviço aguarda o intervalo configurado antes de tentar de novo,
 desde que o pedido continue em separação. Quando a resposta do provedor se perde após aceitar a
@@ -287,6 +348,9 @@ envio por WhatsApp.
 A migration `20261202120000_store_separation_reminder_whatsapp_enabled` adiciona a opção por loja,
 habilitada por padrão para preservar o envio das lojas já configuradas. A API aceita
 `separationReminderWhatsAppEnabled` como booleano em `PATCH /api/store-orders/stores/:storeId`.
+A migration `20261204160000_store_order_new_whatsapp_notice` preserva o histórico de atrasos e
+acrescenta o registro por tipo de aviso. O aviso de pedido novo começa a valer para pedidos
+recebidos depois da atualização, com o envio pelo WhatsApp habilitado e configurado na loja.
 
 ### Pedido manual e detalhe
 

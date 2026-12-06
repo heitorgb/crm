@@ -17,7 +17,7 @@ import type { LeadCard } from '@/types/crm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SalesCopilotPanel } from './sales-copilot-panel';
 import {
-  useAiSettings,
+  useAiAvailability,
   useAnalyzeSalesOpportunity,
   useCreateSalesFollowUp,
   useDecideSalesRecommendation,
@@ -28,7 +28,7 @@ import {
 import { useMembers } from '@/features/settings/queries';
 
 vi.mock('./queries', () => ({
-  useAiSettings: vi.fn(),
+  useAiAvailability: vi.fn(),
   useSalesCopilotContext: vi.fn(),
   useAnalyzeSalesOpportunity: vi.fn(),
   useSuggestSalesReply: vi.fn(),
@@ -213,7 +213,7 @@ beforeEach(() => {
   refetchSettings = vi.fn();
   onUseReply = vi.fn();
 
-  vi.mocked(useAiSettings).mockReturnValue({
+  vi.mocked(useAiAvailability).mockReturnValue({
     data: { available: true, enabled: true },
     isPending: false,
     isError: false,
@@ -301,7 +301,7 @@ describe('SalesCopilotPanel', () => {
   });
 
   it('explains how to configure AI but still shows the saved context', () => {
-    vi.mocked(useAiSettings).mockReturnValue({
+    vi.mocked(useAiAvailability).mockReturnValue({
       data: { available: false, enabled: true },
       isPending: false,
       isError: false,

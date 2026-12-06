@@ -47,7 +47,7 @@ export function StoresSettingsTab({ canManage }: { canManage: boolean }) {
   const [rotating, setRotating] = useState<string | null>(null);
   const [editing, setEditing] = useState<Store | null>(null);
   const [editName, setEditName] = useState('');
-  const instances = useWhatsAppInstances({ active: true });
+  const instances = useWhatsAppInstances({ active: true }, { enabled: canManage });
   const stores = useQuery({
     queryKey: ['store-orders', 'manage-stores'],
     queryFn: () => apiRequest<Store[]>('/store-orders/stores/manage'),
@@ -147,14 +147,14 @@ export function StoresSettingsTab({ canManage }: { canManage: boolean }) {
                   if (minutes === undefined) { setError('Informe o lembrete em minutos inteiros, entre 5 e 1440, ou deixe vazio para desativar.'); return; }
                   if (minutes !== store.separationReminderMinutes) update.mutate({ id: store.id, data: { separationReminderMinutes: minutes } });
                 }} />
-              <p className="mt-1 text-xs text-muted-foreground">O prazo conta da aprovação do pedido integrado ou da criação do manual. O WhatsApp repete os avisos nesse intervalo enquanto o pedido aguarda separação. Deixe vazio para desativar.</p>
+              <p className="mt-1 text-xs text-muted-foreground">O prazo conta da aprovação do pedido integrado ou da criação do manual. O WhatsApp repete os avisos de atraso nesse intervalo enquanto o pedido aguarda separação. Deixe vazio para desativar.</p>
             </div>
             <div className="flex items-start justify-between gap-3 sm:col-span-2">
               <div className="space-y-1">
                 <Label htmlFor={`reminder-whatsapp-${store.id}`}>Enviar lembrete de separação pelo WhatsApp</Label>
                 <p id={`reminder-whatsapp-help-${store.id}`} className="text-xs text-muted-foreground">
                   {store.separationReminderWhatsAppEnabled
-                    ? 'O envio usa o intervalo e os destinatários configurados nesta loja.'
+                    ? 'Os destinatários desta loja recebem um resumo com pedidos novos e lembretes de atraso.'
                     : 'Envio pelo WhatsApp pausado para esta loja.'}
                 </p>
               </div>

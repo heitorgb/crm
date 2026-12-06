@@ -37,6 +37,26 @@ export function useAiCatalog() {
   });
 }
 
+export function useAiAvailability() {
+  const tenantId = useAuthStore((state) => state.session?.tenant.id);
+  return useQuery({
+    queryKey: [...aiKeys.all, 'availability', tenantId],
+    queryFn: () => aiService.getAvailability(),
+    enabled: Boolean(tenantId),
+    staleTime: 30_000,
+  });
+}
+
+export function useTranscriptionAvailability() {
+  const tenantId = useAuthStore((state) => state.session?.tenant.id);
+  return useQuery({
+    queryKey: [...aiKeys.all, 'transcription', 'availability', tenantId],
+    queryFn: () => aiService.getTranscriptionAvailability(),
+    enabled: Boolean(tenantId),
+    staleTime: 30_000,
+  });
+}
+
 export function useAiSettings() {
   const tenantId = useAuthStore((state) => state.session?.tenant.id);
 
@@ -78,9 +98,7 @@ export function useSaveAiCredential() {
     onSuccess: (settings) => {
       if (tenantId) {
         queryClient.setQueryData(aiKeys.settings(tenantId), settings);
-        void queryClient.invalidateQueries({
-          queryKey: aiKeys.transcriptionSettings(tenantId),
-        });
+        void queryClient.invalidateQueries({ queryKey: aiKeys.all });
       }
     },
   });
@@ -122,7 +140,7 @@ export function useSaveTranscriptionSettings() {
       if (tenantId) {
         queryClient.setQueryData(aiKeys.transcriptionSettings(tenantId), settings);
       }
-      void queryClient.invalidateQueries({ queryKey: aiKeys.transcriptionCatalog });
+      void queryClient.invalidateQueries({ queryKey: [...aiKeys.all, 'transcription'] });
     },
   });
 }

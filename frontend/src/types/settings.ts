@@ -19,6 +19,8 @@ export interface Member {
   moduleKeys: string[];
 }
 
+export type MemberOption = Pick<Member, 'id' | 'name'>;
+
 export interface CreateMemberInput {
   name: string;
   email: string;

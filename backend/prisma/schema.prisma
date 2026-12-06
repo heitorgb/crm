@@ -911,6 +911,7 @@ model WhatsAppInstance {
   historySyncCompletedAt DateTime?                 @map("history_sync_completed_at")
   historySyncUpdatedAt   DateTime?                 @map("history_sync_updated_at")
   historySyncError       String?                   @map("history_sync_error")
+  storeOrderNoticeIntervalSeconds Int              @default(10) @map("store_order_notice_interval_seconds")
   createdAt              DateTime                  @default(now()) @map("created_at")
   updatedAt              DateTime                  @updatedAt @map("updated_at")
 

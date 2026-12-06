@@ -29,6 +29,7 @@ const instance: WhatsAppInstance = {
   connectionObservedAt: null,
   active: true,
   hasCredentials: false,
+  storeOrderNoticeIntervalSeconds: 10,
   historySync: {
     status: 'IDLE',
     progress: null,

@@ -3,10 +3,14 @@ import { Transform, Type } from 'class-transformer';
 import {
   IsBoolean,
   IsEnum,
+  IsInt,
   IsOptional,
   IsString,
+  Max,
   MaxLength,
+  Min,
   MinLength,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { PaginationQueryDto } from '../../../common/http/pagination.js';
@@ -47,6 +51,12 @@ export class CreateWhatsAppInstanceDto {
   @IsOptional()
   @IsBoolean()
   active?: boolean;
+
+  @ValidateIf((_dto: CreateWhatsAppInstanceDto, value: unknown) => value !== undefined)
+  @IsInt()
+  @Min(5)
+  @Max(600)
+  storeOrderNoticeIntervalSeconds?: number;
 }
 
 export class UpdateWhatsAppInstanceDto {
@@ -73,6 +83,12 @@ export class UpdateWhatsAppInstanceDto {
   @ValidateNested()
   @Type(() => WhatsAppCredentialsDto)
   credentials?: WhatsAppCredentialsDto;
+
+  @ValidateIf((_dto: UpdateWhatsAppInstanceDto, value: unknown) => value !== undefined)
+  @IsInt()
+  @Min(5)
+  @Max(600)
+  storeOrderNoticeIntervalSeconds?: number;
 }
 
 export class ListWhatsAppInstancesQueryDto extends PaginationQueryDto {

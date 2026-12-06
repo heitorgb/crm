@@ -44,6 +44,10 @@ vi.mock('@/providers/use-realtime', () => ({
   useRealtime: () => ({ socket: null }),
 }));
 
+vi.mock('@/features/modules/queries', () => ({
+  useEnabledModules: () => ({ data: ['attendance', 'deliveries'] }),
+}));
+
 vi.mock('@/features/whatsapp/queries', () => ({
   whatsappKeys: {
     all: ['whatsapp-instances'],

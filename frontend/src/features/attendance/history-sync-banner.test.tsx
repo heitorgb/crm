@@ -42,6 +42,7 @@ function instance(id: string, name: string, historySync: WhatsAppHistorySync): W
     connectionObservedAt: null,
     active: true,
     hasCredentials: false,
+    storeOrderNoticeIntervalSeconds: 10,
     historySync,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),

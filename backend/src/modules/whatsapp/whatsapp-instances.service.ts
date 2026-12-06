@@ -60,6 +60,7 @@ export interface WhatsAppInstanceView {
   active: boolean;
   hasCredentials: boolean;
   historySync: WhatsAppHistorySyncView;
+  storeOrderNoticeIntervalSeconds: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -457,6 +458,7 @@ export class WhatsAppInstancesService implements OnModuleInit {
             phone: normalizeNullableString(dto.phone),
             active: dto.active ?? true,
             credentialsEncrypted: this.encryptCredentials(dto.credentials),
+            storeOrderNoticeIntervalSeconds: dto.storeOrderNoticeIntervalSeconds,
           },
         });
       });
@@ -477,6 +479,9 @@ export class WhatsAppInstancesService implements OnModuleInit {
     if (dto.active !== undefined) data.active = dto.active;
     if (dto.credentials !== undefined) {
       data.credentialsEncrypted = this.encryptCredentials(dto.credentials);
+    }
+    if (dto.storeOrderNoticeIntervalSeconds !== undefined) {
+      data.storeOrderNoticeIntervalSeconds = dto.storeOrderNoticeIntervalSeconds;
     }
 
     try {
@@ -2656,6 +2661,7 @@ function toView(instance: {
   historySyncCompletedAt?: Date | null;
   historySyncUpdatedAt?: Date | null;
   historySyncError?: string | null;
+  storeOrderNoticeIntervalSeconds: number;
   createdAt: Date;
   updatedAt: Date;
 }): WhatsAppInstanceView {
@@ -2680,6 +2686,7 @@ function toView(instance: {
       updatedAt: instance.historySyncUpdatedAt ?? null,
       error: instance.historySyncError ?? null,
     },
+    storeOrderNoticeIntervalSeconds: instance.storeOrderNoticeIntervalSeconds,
     createdAt: instance.createdAt,
     updatedAt: instance.updatedAt,
   };

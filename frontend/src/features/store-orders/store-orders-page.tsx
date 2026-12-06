@@ -19,6 +19,7 @@ import { StoreOrderSyncActions, type StoreOrderSyncCommand } from './store-order
 type Status = 'PENDENTE_SEPARACAO' | 'SEPARANDO' | 'SEPARADO' | 'EM_ROTA' | 'OBSERVACAO' | 'ENTREGUE' | 'EXCLUIDO';
 type Store = { id: string; name: string; logoUpdatedAt: string | null };
 type ManualOrderRequest = { requestId: string; storeId: string; contactId: string; orderText: string; uberDelivery: boolean };
+type NoticeOutcome = { status: 'QUEUED' | 'FAILED' | 'SKIPPED'; message: string };
 type Order = {
   id: string; externalOrderId: string; customerName: string | null; orderText: string | null;
   status: Status; approvedAt: string; enteredRouteAt: string | null;
@@ -26,15 +27,21 @@ type Order = {
   deliveryDueAt: string | null; deliveryConfirmationMode: 'AUTOMATIC' | 'MANUAL' | null;
   deliveryConfirmationSource: 'AUTOMATIC' | 'MANUAL' | null;
   separationReminderSentAt?: string | null;
-  contactNotification?: { status: 'SENT' | 'FAILED' | 'SKIPPED'; message: string };
-  statusNotification?: { status: 'SENT' | 'FAILED' | 'SKIPPED'; message: string };
+  customerNoticeFailed?: boolean;
+  contactNotification?: NoticeOutcome;
+  statusNotification?: NoticeOutcome;
   store: { id: string; name: string; logoUpdatedAt: string | null }; contact: { id: string; name: string; address: string | null } | null;
 };
 const isSeparationLate = (order: Order) =>
   Boolean(order.separationReminderSentAt) && (order.status === 'PENDENTE_SEPARACAO' || order.status === 'SEPARANDO');
 type OrderItem = { productCode: string; colorCode?: string | null; description: string; quantity: string; unitPrice: string; lineTotal: string };
+type CustomerNotice = {
+  id: string; orderStatus: Status; status: 'PENDING' | 'PROCESSING' | 'SENT' | 'FAILED' | 'DISCARDED';
+  attempts: number; nextAttemptAt: string; sentAt: string | null; reason: string | null;
+};
 type OrderDetail = Order & {
   items: OrderItem[] | null; totalAmount: string | null; storeRevision: number | null; syncCommands: StoreOrderSyncCommand[];
+  customerNotices?: CustomerNotice[];
 };
 type OrdersResult = {
   data: Order[];
@@ -76,7 +83,7 @@ function BulkMoveFeedback({ results }: { results: BulkMoveResult[] }) {
   }, []);
 
   const updatedCount = results.filter((result) => !('error' in result)).length;
-  const sentCount = results.filter((result) => 'notification' in result && result.notification?.status === 'SENT').length;
+  const queuedCount = results.filter((result) => 'notification' in result && result.notification?.status === 'QUEUED').length;
   const issues = results.flatMap((result) => {
     if ('error' in result) return [{ order: result.order, message: `Atualização não confirmada. ${result.error}` }];
     if (result.notification?.status === 'FAILED') return [{ order: result.order, message: result.notification.message }];
@@ -88,7 +95,7 @@ function BulkMoveFeedback({ results }: { results: BulkMoveResult[] }) {
       <div className="fixed bottom-[calc(4.5rem+max(0.5rem,env(safe-area-inset-bottom,0px)))] left-[max(1rem,env(safe-area-inset-left,0px))] right-[calc(5.5rem+env(safe-area-inset-right,0px))] z-40 flex items-center justify-between gap-2 rounded-lg border bg-card p-2 pl-3 text-sm shadow-lg md:bottom-6 md:left-auto md:right-24 md:w-max md:max-w-sm">
         <p role="status">
           Pedidos atualizados: {updatedCount} de {results.length}.
-          {sentCount > 0 && ` Avisos enviados: ${sentCount}.`}
+          {queuedCount > 0 && ` Avisos na fila: ${queuedCount}.`}
           {issues.length > 0 && ` Falhas: ${issues.length}.`}
         </p>
         <Button
@@ -191,6 +198,29 @@ const groups = [
   { key: 'route', label: 'Em rota', status: 'EM_ROTA' },
   { key: 'observation', label: 'Observação', status: 'OBSERVACAO' },
 ] as const;
+const noticeTimeFormatter = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' });
+const noticeTime = (value: string) => noticeTimeFormatter.format(new Date(value));
+
+function customerNoticeState(notice: CustomerNotice) {
+  if (notice.status === 'PENDING') return notice.attempts > 0 ? `Nova tentativa às ${noticeTime(notice.nextAttemptAt)}` : 'Na fila';
+  if (notice.status === 'PROCESSING') return 'Enviando';
+  if (notice.status === 'SENT') return notice.sentAt ? `Enviado às ${noticeTime(notice.sentAt)}` : 'Enviado';
+  return notice.status === 'FAILED' ? 'Não enviado' : 'Descartado';
+}
+
+function CustomerNotices({ notices }: { notices: CustomerNotice[] }) {
+  return <section aria-label="Avisos ao cliente" className="space-y-2">
+    <h3 className="font-semibold">Avisos ao cliente</h3>
+    <ul className="space-y-1">
+      {notices.map((notice) => <li key={notice.id} className="text-muted-foreground">
+        <span className="font-medium text-foreground">{labels[notice.orderStatus]}</span>
+        {' · '}
+        <span className={notice.status === 'FAILED' ? 'font-medium text-warning' : undefined}>{customerNoticeState(notice)}</span>
+        {notice.reason ? `. ${notice.reason}` : null}
+      </li>)}
+    </ul>
+  </section>;
+}
 
 export function StoreOrdersPage() {
   const queryClient = useQueryClient();
@@ -514,7 +544,7 @@ export function StoreOrdersPage() {
         </Button>
       </form>
       {selectedOrders.length > 0 && bulkStatuses.length === 0 && <p className="text-xs text-muted-foreground sm:text-sm">Os pedidos selecionados não têm um status de destino em comum.</p>}
-      {(destination === 'SEPARADO' || destination === 'EM_ROTA') && <p className="text-xs text-muted-foreground sm:text-sm">Cada pedido com contato vinculado gera um aviso pelo WhatsApp da loja.</p>}
+      {(destination === 'SEPARADO' || destination === 'EM_ROTA') && <p className="text-xs text-muted-foreground sm:text-sm">Cada pedido com contato vinculado gera um aviso, enviado pela fila do WhatsApp da loja.</p>}
     </section>}
     {bulkMove.isPending && <p role="status" className="text-sm text-muted-foreground">Movendo pedidos…</p>}
     {loadingOrders ? <p className="text-sm text-muted-foreground">Carregando pedidos…</p> : orders.isError ? <p role="alert" className="text-sm text-danger">Não foi possível carregar os pedidos.</p> : visible.length === 0 ? <div className="rounded-xl border bg-card p-8 text-center text-muted-foreground">{showingDelivered ? 'Nenhum pedido entregue encontrado.' : 'Nenhum pedido encontrado.'}</div> :
@@ -542,6 +572,10 @@ export function StoreOrdersPage() {
             {order.uberDelivery && <span className="rounded bg-black px-1.5 text-xs font-semibold text-white sm:px-2 sm:py-0.5" aria-label="Entrega pela Uber">Uber</span>}
             <span className={`${statusBackground[order.status]} rounded px-1.5 text-xs font-semibold text-white sm:px-2 sm:py-0.5`}>{labels[order.status]}</span>
             {isSeparationLate(order) && <span className="rounded bg-red-700 px-1.5 text-xs font-semibold text-white sm:px-2 sm:py-0.5">Atrasado</span>}
+            {order.customerNoticeFailed && <span className="flex items-center gap-1 rounded bg-warning px-1 py-0.5 text-xs font-semibold text-warning-foreground sm:px-2" title="Aviso não enviado">
+              <TriangleAlert className="size-3" aria-hidden="true" />
+              <span className="sr-only sm:not-sr-only">Aviso não enviado</span>
+            </span>}
           </span>
           <span className="col-start-1 row-start-2 truncate text-xs text-muted-foreground sm:basis-full">
             {order.store.name} · {order.externalOrderId.startsWith('manual:') ? 'Manual' : `#${order.externalOrderId}`}
@@ -632,6 +666,7 @@ export function StoreOrdersPage() {
         </div>}
         {selected.contactNotification && <p role={selected.contactNotification.status === 'FAILED' ? 'alert' : 'status'} className={selected.contactNotification.status === 'FAILED' ? 'text-warning' : 'text-muted-foreground'}>{selected.contactNotification.message}</p>}
         {selected.statusNotification && <p role={selected.statusNotification.status === 'FAILED' ? 'alert' : 'status'} className={selected.statusNotification.status === 'FAILED' ? 'text-warning' : 'text-muted-foreground'}>{selected.statusNotification.message}</p>}
+        {detail.data?.customerNotices?.length ? <CustomerNotices notices={detail.data.customerNotices} /> : null}
         <p className="flex gap-2 text-muted-foreground"><Clock3 className="size-4"/>Aprovado em {new Date(selected.approvedAt).toLocaleString('pt-BR')}</p>
         {detail.isPending ? <p className="text-muted-foreground">Carregando itens…</p> : detail.isError ? <p role="alert" className="text-danger">Não foi possível carregar os itens deste pedido.</p> : detail.data?.items?.length ? <OrderItems items={detail.data.items} totalAmount={detail.data.totalAmount} /> : detail.data?.items === null ? <p className="text-muted-foreground">Itens indisponíveis para este pedido.</p> : null}
         {detail.data && /^[1-9]\d{0,9}$/.test(selected.externalOrderId) && <StoreOrderSyncActions

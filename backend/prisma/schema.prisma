@@ -472,6 +472,7 @@ model Contact {
   leads              Lead[]
   storeOrders        StoreOrder[]
   stores             ContactStore[]
+  storeOrderCustomerNotices StoreOrderCustomerNotice[]
 
   @@unique([tenantId, id])
   @@unique([tenantId, phone])
@@ -538,6 +539,7 @@ model StoreOrder {
   statusChanges StoreOrderStatusChange[]
   whatsappReminders StoreOrderWhatsAppReminder[]
   syncCommands  StoreOrderSyncCommand[]
+  customerNotices StoreOrderCustomerNotice[]
 
   @@unique([tenantId, id])
   @@unique([tenantId, storeId, id])
@@ -598,11 +600,62 @@ model StoreOrderStatusChange {
   origin            String
   createdAt         DateTime          @default(now()) @map("created_at")
 
-  tenant Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  order  StoreOrder @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Cascade)
+  tenant          Tenant                     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  order           StoreOrder                 @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Cascade)
+  customerNotices StoreOrderCustomerNotice[]
 
   @@index([tenantId, orderId, createdAt])
   @@map("store_order_status_changes")
+}
+
+enum StoreOrderNoticeStatus {
+  PENDING
+  PROCESSING
+  SENT
+  FAILED
+  DISCARDED
+}
+
+model StoreOrderCustomerNotice {
+  id                 String                 @id @default(uuid()) @db.Uuid
+  tenantId           String                 @map("tenant_id") @db.Uuid
+  orderId            String                 @map("order_id") @db.Uuid
+  statusChangeId     String                 @map("status_change_id") @db.Uuid
+  orderStatus        StoreOrderStatus       @map("order_status")
+  contactId          String                 @map("contact_id") @db.Uuid
+  whatsappInstanceId String                 @map("whatsapp_instance_id") @db.Uuid
+  status             StoreOrderNoticeStatus @default(PENDING)
+  attempts           Int                    @default(0)
+  queuedAt           DateTime               @default(now()) @map("queued_at")
+  nextAttemptAt      DateTime               @default(now()) @map("next_attempt_at")
+  claimedUntil       DateTime?              @map("claimed_until")
+  messageId          String?                @map("message_id") @db.Uuid
+  errorCode          String?                @map("error_code")
+  sentAt             DateTime?              @map("sent_at")
+  createdAt          DateTime               @default(now()) @map("created_at")
+  updatedAt          DateTime               @updatedAt @map("updated_at")
+
+  order        StoreOrder             @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Cascade)
+  statusChange StoreOrderStatusChange @relation(fields: [statusChangeId], references: [id], onDelete: Cascade)
+  contact      Contact                @relation(fields: [tenantId, contactId], references: [tenantId, id], onDelete: Cascade)
+  instance     WhatsAppInstance       @relation(fields: [whatsappInstanceId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, statusChangeId, contactId])
+  @@index([status, nextAttemptAt])
+  @@index([tenantId, whatsappInstanceId, status, nextAttemptAt], map: "store_order_customer_notices_instance_status_next_idx")
+  @@index([tenantId, orderId, createdAt])
+  @@map("store_order_customer_notices")
+}
+
+model StoreOrderNoticeSlot {
+  whatsappInstanceId String    @id @map("whatsapp_instance_id") @db.Uuid
+  tenantId           String    @map("tenant_id") @db.Uuid
+  nextSendAt         DateTime  @default(now()) @map("next_send_at")
+  busyUntil          DateTime? @map("busy_until")
+
+  instance WhatsAppInstance @relation(fields: [whatsappInstanceId], references: [id], onDelete: Cascade)
+
+  @@map("store_order_notice_slots")
 }
 
 model LeadPipeline {
@@ -921,6 +974,8 @@ model WhatsAppInstance {
   billingSettings     BillingSettings[]
   webhookIntegrations WebhookIntegration[]
   stores              Store[]
+  storeOrderCustomerNotices StoreOrderCustomerNotice[]
+  storeOrderNoticeSlot      StoreOrderNoticeSlot?
 
   @@index([tenantId, status])
   @@index([tenantId, createdAt])

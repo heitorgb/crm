@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
+import type { MockInstance } from 'vitest';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { PrismaService } from '../../src/infrastructure/prisma/prisma.service.js';
 import { RealtimeService } from '../../src/infrastructure/realtime/realtime.service.js';
 import { FcmClient } from '../../src/infrastructure/push/fcm.client.js';
+import { StoreOrderCustomerNoticeDispatcherService } from '../../src/modules/store-orders/store-order-customer-notice-dispatcher.service.js';
 import { StoreOrderDeliverySchedulerService } from '../../src/modules/store-orders/store-order-delivery-scheduler.service.js';
 import { StoreOrderWhatsAppReminderService } from '../../src/modules/store-orders/store-order-whatsapp-reminder.service.js';
 import { ConversationProcessingService } from '../../src/modules/conversations/conversation-processing.service.js';
-import { EvolutionClient } from '../../src/modules/whatsapp/evolution/evolution.client.js';
+import { EvolutionClient, EvolutionRequestError } from '../../src/modules/whatsapp/evolution/evolution.client.js';
 import { authHeaders, cleanupTenants, createTestApp, seedMember, seedTenant, type SeededTenant, type TestApp } from './crm.helpers.js';
 
 describe('Store order approval (integration)', () => {
@@ -16,6 +18,7 @@ describe('Store order approval (integration)', () => {
   let prisma: PrismaService;
   let realtime: RealtimeService;
   let deliveryScheduler: StoreOrderDeliverySchedulerService;
+  let dispatcher: StoreOrderCustomerNoticeDispatcherService;
   let ownerA: SeededTenant;
   let ownerB: SeededTenant;
 
@@ -25,6 +28,7 @@ describe('Store order approval (integration)', () => {
     prisma = context.prisma;
     realtime = app.get(RealtimeService);
     deliveryScheduler = app.get(StoreOrderDeliverySchedulerService);
+    dispatcher = app.get(StoreOrderCustomerNoticeDispatcherService);
   });
 
   afterAll(async () => { await context.close(); });
@@ -176,9 +180,9 @@ describe('Store order approval (integration)', () => {
   it.each(['SEPARANDO', 'SEPARADO', 'EM_ROTA'] as const)(
     'links a contact in %s and notifies only the current eligible status once', async (status) => {
       const processing = app.get(ConversationProcessingService);
-      const send = vi.spyOn(processing, 'sendStoredTextToConversation').mockResolvedValue({
-        conversationId: 'test-conversation', messageId: 'test-message', externalMessageId: 'test-external', status: 'SENT',
-      });
+      const send = vi.spyOn(processing, 'sendStoredTextToConversation').mockImplementation(async () => ({
+        conversationId: 'test-conversation', messageId: randomUUID(), externalMessageId: 'test-external', status: 'SENT',
+      }));
       try {
         const store = await createStore(ownerA);
         const instance = await prisma.whatsAppInstance.create({
@@ -205,13 +209,18 @@ describe('Store order approval (integration)', () => {
         const response = await link(ownerA, contact.id);
         expect(response.statusCode).toBe(200);
         expect(response.json()).toMatchObject({ contactId: contact.id, status,
-          contactNotification: { status: status === 'SEPARANDO' ? 'SKIPPED' : 'SENT' } });
+          contactNotification: { status: status === 'SEPARANDO' ? 'SKIPPED' : 'QUEUED' } });
         expect((await link(ownerA, contact.id)).json().contactNotification.status).toBe('SKIPPED');
+        expect(send).not.toHaveBeenCalled();
+        const now = new Date();
+        await dispatcher.dispatchDue(now);
+        await dispatcher.dispatchDue(new Date(now.getTime() + 60_000));
         if (status === 'SEPARANDO') expect(send).not.toHaveBeenCalled();
         else {
           expect(send).toHaveBeenCalledOnce();
           expect(send).toHaveBeenCalledWith(expect.objectContaining({
-            tenantId: ownerA.tenantId, metadata: { storeOrderId: id, storeOrderStatus: status },
+            tenantId: ownerA.tenantId,
+            metadata: { storeOrderId: id, storeOrderStatus: status, storeOrderNoticeId: expect.any(String) },
             text: expect.stringContaining(status === 'SEPARADO' ? 'separado e pronto' : 'saiu para entrega'),
           }));
         }
@@ -231,9 +240,9 @@ describe('Store order approval (integration)', () => {
   });
 
   it.each([true, false])('reports notifications when moving a previously linked order (store WhatsApp configured: %s)', async (configured) => {
-    const send = vi.spyOn(app.get(ConversationProcessingService), 'sendStoredTextToConversation').mockResolvedValue({
-      conversationId: 'test-conversation', messageId: 'test-message', externalMessageId: 'test-external', status: 'SENT',
-    });
+    const send = vi.spyOn(app.get(ConversationProcessingService), 'sendStoredTextToConversation').mockImplementation(async () => ({
+      conversationId: 'test-conversation', messageId: randomUUID(), externalMessageId: 'test-external', status: 'SENT',
+    }));
     try {
       const store = await createStore(ownerA);
       if (configured) {
@@ -250,13 +259,14 @@ describe('Store order approval (integration)', () => {
       expect(linked.json().contactNotification.status).toBe('SKIPPED');
       const move = (status: string) => app.inject({ method: 'PATCH', url: `/api/store-orders/${id}/status`,
         headers: authHeaders(ownerA), payload: { status } });
-      for (const status of ['SEPARADO', 'EM_ROTA']) {
+      for (const [index, status] of ['SEPARADO', 'EM_ROTA'].entries()) {
         const moved = await move(status);
         expect(moved.statusCode).toBe(200);
         expect(moved.json()).toMatchObject({ status, contact: { id: contact.id }, store: { id: store.id },
-          statusNotification: { status: configured ? 'SENT' : 'FAILED' } });
+          statusNotification: { status: configured ? 'QUEUED' : 'FAILED' } });
         if (!configured) expect(moved.json().statusNotification.message).toContain('Configurações > Lojas');
         expect((await move(status)).statusCode).toBe(409);
+        await dispatcher.dispatchDue(new Date(Date.now() + index * 15_000));
       }
       expect(send).toHaveBeenCalledTimes(configured ? 2 : 0);
       expect((await prisma.storeOrder.findUniqueOrThrow({ where: { id } })).status).toBe('EM_ROTA');
@@ -292,10 +302,11 @@ describe('Store order approval (integration)', () => {
       const available = await app.inject({ method: 'GET', url: '/api/modules/enabled', headers });
       expect(available.statusCode).toBe(200);
       expect(available.json()).toEqual({ modules: ['deliveries'] });
-      for (const status of ['SEPARADO', 'EM_ROTA']) {
+      for (const [index, status] of ['SEPARADO', 'EM_ROTA'].entries()) {
         const moved = await app.inject({ method: 'PATCH', url: `/api/store-orders/${id}/status`, headers, payload: { status } });
         expect(moved.statusCode).toBe(200);
-        expect(moved.json()).toMatchObject({ status, statusNotification: { status: 'SENT' } });
+        expect(moved.json()).toMatchObject({ status, statusNotification: { status: 'QUEUED' } });
+        await dispatcher.dispatchDue(new Date(Date.now() + index * 15_000));
       }
       expect(send.mock.calls.map(([instanceName, destination, text]) => [instanceName, destination, text])).toEqual([
         [instance.instanceName, expect.stringContaining(phone), expect.stringContaining('separado e pronto')],
@@ -1099,5 +1110,361 @@ describe('Store order approval (integration)', () => {
       send.mockRestore();
       configured.mockRestore();
     }
+  });
+
+  describe('customer notice queue', () => {
+    let configured: MockInstance<() => boolean>;
+    let send: MockInstance<EvolutionClient['sendText']>;
+    let sequence = 0;
+
+    beforeEach(() => {
+      const evolution = app.get(EvolutionClient);
+      configured = vi.spyOn(evolution, 'configured', 'get').mockReturnValue(true);
+      send = vi.spyOn(evolution, 'sendText').mockImplementation(async () => ({ externalMessageId: randomUUID(), raw: {} }));
+    });
+
+    afterEach(() => {
+      send.mockRestore();
+      configured.mockRestore();
+    });
+
+    const later = (base: Date, ms: number) => new Date(base.getTime() + ms);
+    const sentTexts = () => send.mock.calls.map(([, , text]) => text);
+    const sentInstances = () => send.mock.calls.map(([instanceName]) => instanceName);
+    const notices = (orderId: string) => prisma.storeOrderCustomerNotice.findMany({ where: { orderId }, orderBy: { createdAt: 'asc' } });
+    const link = (owner: SeededTenant, orderId: string, contactId: string) => app.inject({
+      method: 'PATCH', url: `/api/store-orders/${orderId}/contact`, headers: authHeaders(owner), payload: { contactId },
+    });
+    const move = (owner: SeededTenant, orderId: string, status: string) => app.inject({
+      method: 'PATCH', url: `/api/store-orders/${orderId}/status`, headers: authHeaders(owner), payload: { status },
+    });
+    const detail = (owner: SeededTenant, orderId: string) => app.inject({
+      method: 'GET', url: `/api/store-orders/${orderId}`, headers: authHeaders(owner),
+    });
+
+    async function setupStore(owner: SeededTenant) {
+      const store = await createStore(owner);
+      const instance = await prisma.whatsAppInstance.create({ data: {
+        tenantId: owner.tenantId, name: 'WhatsApp loja', instanceName: `notice-${randomUUID()}`, status: 'CONNECTED',
+      } });
+      await prisma.store.update({ where: { id: store.id }, data: { whatsappInstanceId: instance.id } });
+      return { store, instance };
+    }
+
+    function createContact(owner: SeededTenant) {
+      sequence += 1;
+      return prisma.contact.create({ data: {
+        tenantId: owner.tenantId, name: `Cliente ${sequence}`, phone: `55119${String(sequence).padStart(8, '0')}`,
+      } });
+    }
+
+    async function createOrder(owner: SeededTenant, store: { id: string; secret: string }) {
+      sequence += 1;
+      const approved = await approve(store.id, store.secret, `notice-${sequence}`);
+      expect(approved.statusCode).toBe(200);
+      const id = approved.json().id as string;
+      const contact = await createContact(owner);
+      expect((await link(owner, id, contact.id)).json().contactNotification.status).toBe('SKIPPED');
+      return { id, contact };
+    }
+
+    it('spaces notices per WhatsApp while another WhatsApp sends in parallel', async () => {
+      const first = await setupStore(ownerA);
+      const second = await setupStore(ownerA);
+      const orders = [
+        await createOrder(ownerA, first.store),
+        await createOrder(ownerA, first.store),
+        await createOrder(ownerA, first.store),
+        await createOrder(ownerA, second.store),
+      ];
+      const moved = await Promise.all(orders.map(({ id }) => move(ownerA, id, 'SEPARADO')));
+      expect(moved.map((response) => response.json().statusNotification)).toEqual(orders.map(() => ({
+        status: 'QUEUED', message: 'Status atualizado. Aviso na fila de envio pelo WhatsApp da loja.',
+      })));
+      expect(send).not.toHaveBeenCalled();
+
+      const start = new Date();
+      await dispatcher.dispatchDue(start);
+      expect(sentInstances().sort()).toEqual([first.instance.instanceName, second.instance.instanceName].sort());
+      await dispatcher.dispatchDue(later(start, 5_000));
+      expect(send).toHaveBeenCalledTimes(2);
+      await dispatcher.dispatchDue(later(start, 15_000));
+      await dispatcher.dispatchDue(later(start, 20_000));
+      expect(send).toHaveBeenCalledTimes(3);
+      await dispatcher.dispatchDue(later(start, 30_000));
+      expect(sentInstances().slice(2)).toEqual([first.instance.instanceName, first.instance.instanceName]);
+
+      const sent = await prisma.storeOrderCustomerNotice.findMany({ where: { tenantId: ownerA.tenantId } });
+      expect(sent.map(({ status, attempts }) => [status, attempts])).toEqual(orders.map(() => ['SENT', 1]));
+      const messages = await prisma.message.findMany({ where: { id: { in: sent.map(({ messageId }) => messageId!) } } });
+      expect(messages.map(({ metadata }) => (metadata as { storeOrderNoticeId?: string }).storeOrderNoticeId).sort())
+        .toEqual(sent.map(({ id }) => id).sort());
+    });
+
+    it('applies the interval configured for the WhatsApp and rejects invalid values', async () => {
+      const { store, instance } = await setupStore(ownerA);
+      const patch = (owner: SeededTenant, storeOrderNoticeIntervalSeconds: unknown) => app.inject({
+        method: 'PATCH', url: `/api/whatsapp/instances/${instance.id}`, headers: authHeaders(owner),
+        payload: { storeOrderNoticeIntervalSeconds },
+      });
+      for (const invalid of [4, 601, 2.5, '30', null]) expect((await patch(ownerA, invalid)).statusCode).toBe(400);
+      expect((await patch(ownerB, 30)).statusCode).toBe(404);
+      const updated = await patch(ownerA, 30);
+      expect(updated.statusCode).toBe(200);
+      expect(updated.json().storeOrderNoticeIntervalSeconds).toBe(30);
+
+      const orders = [await createOrder(ownerA, store), await createOrder(ownerA, store)];
+      for (const { id } of orders) expect((await move(ownerA, id, 'SEPARADO')).statusCode).toBe(200);
+      const start = new Date();
+      await dispatcher.dispatchDue(start);
+      await dispatcher.dispatchDue(later(start, 20_000));
+      expect(send).toHaveBeenCalledOnce();
+      await dispatcher.dispatchDue(later(start, 31_000));
+      expect(send).toHaveBeenCalledTimes(2);
+    });
+
+    it('sends each notice at most once under concurrent requests and dispatches', async () => {
+      const { store } = await setupStore(ownerA);
+      const order = await createOrder(ownerA, store);
+      const responses = await Promise.all([move(ownerA, order.id, 'SEPARADO'), move(ownerA, order.id, 'SEPARADO')]);
+      expect(responses.map(({ statusCode }) => statusCode).sort((a, b) => a - b)).toEqual([200, 409]);
+      expect(await prisma.storeOrderCustomerNotice.count({ where: { orderId: order.id } })).toBe(1);
+
+      const now = new Date();
+      await Promise.all([dispatcher.dispatchDue(now), dispatcher.dispatchDue(now), dispatcher.dispatchDue(now)]);
+      await dispatcher.dispatchDue(later(now, 60_000));
+      expect(send).toHaveBeenCalledOnce();
+      expect(await notices(order.id)).toEqual([expect.objectContaining({ status: 'SENT', attempts: 1 })]);
+    });
+
+    it('records which status update each contact was notified about and does not repeat it', async () => {
+      const { store } = await setupStore(ownerA);
+      const order = await createOrder(ownerA, store);
+      const other = await createContact(ownerA);
+      expect((await move(ownerA, order.id, 'SEPARADO')).json().statusNotification.status).toBe('QUEUED');
+      expect((await link(ownerA, order.id, order.contact.id)).json().contactNotification.status).toBe('SKIPPED');
+      expect((await link(ownerA, order.id, other.id)).json().contactNotification.status).toBe('QUEUED');
+      expect((await link(ownerA, order.id, order.contact.id)).json().contactNotification.status).toBe('QUEUED');
+
+      const now = new Date();
+      await dispatcher.dispatchDue(now);
+      expect(send).toHaveBeenCalledOnce();
+      expect(send.mock.calls[0][1]).toContain(order.contact.phone!);
+      expect((await link(ownerA, order.id, other.id)).json().contactNotification.status).toBe('QUEUED');
+      expect((await link(ownerA, order.id, order.contact.id)).json().contactNotification).toEqual({
+        status: 'SKIPPED', message: 'Contato vinculado. O aviso do status atual já foi registrado para este contato.',
+      });
+
+      for (const status of ['EM_ROTA', 'OBSERVACAO', 'EM_ROTA']) expect((await move(ownerA, order.id, status)).statusCode).toBe(200);
+      await dispatcher.dispatchDue(later(now, 15_000));
+      await dispatcher.dispatchDue(later(now, 30_000));
+      expect(sentTexts()).toEqual([expect.stringContaining('separado e pronto'), expect.stringContaining('saiu para entrega')]);
+      expect((await notices(order.id)).map(({ orderStatus, contactId, status, errorCode }) => [orderStatus, contactId, status, errorCode]))
+        .toEqual([
+          ['SEPARADO', order.contact.id, 'SENT', null],
+          ['SEPARADO', other.id, 'DISCARDED', 'ORDER_CONTACT_CHANGED'],
+          ['EM_ROTA', order.contact.id, 'DISCARDED', 'ORDER_STATUS_CHANGED'],
+          ['EM_ROTA', order.contact.id, 'SENT', null],
+        ]);
+    });
+
+    it('sends only the current status when the order leaves for delivery before the separation notice', async () => {
+      const { store } = await setupStore(ownerA);
+      const order = await createOrder(ownerA, store);
+      for (const status of ['SEPARADO', 'EM_ROTA']) {
+        expect((await move(ownerA, order.id, status)).json().statusNotification.status).toBe('QUEUED');
+      }
+      await dispatcher.dispatchDue();
+      expect(sentTexts()).toEqual([expect.stringContaining('saiu para entrega')]);
+    });
+
+    it.each(['automatic delivery', 'store cancellation', 'store WhatsApp change'])(
+      'discards a pending notice after %s without sending it', async (change) => {
+        const { store } = await setupStore(ownerA);
+        const order = await createOrder(ownerA, store);
+        for (const status of ['SEPARADO', 'EM_ROTA']) expect((await move(ownerA, order.id, status)).statusCode).toBe(200);
+        let now = new Date();
+        if (change === 'automatic delivery') {
+          const { deliveryDueAt } = await prisma.storeOrder.findUniqueOrThrow({ where: { id: order.id } });
+          now = later(deliveryDueAt!, 1_000);
+          await deliveryScheduler.scan(now);
+          expect((await prisma.storeOrder.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('ENTREGUE');
+        } else if (change === 'store cancellation') {
+          await prisma.storeOrder.update({ where: { id: order.id }, data: { status: 'EXCLUIDO' } });
+        } else {
+          const replacement = await prisma.whatsAppInstance.create({ data: {
+            tenantId: ownerA.tenantId, name: 'Outro WhatsApp', instanceName: `notice-${randomUUID()}`, status: 'CONNECTED',
+          } });
+          expect((await app.inject({ method: 'PATCH', url: `/api/store-orders/stores/${store.id}`, headers: authHeaders(ownerA),
+            payload: { whatsappInstanceId: replacement.id } })).statusCode).toBe(200);
+        }
+        await dispatcher.dispatchDue(now);
+        expect(send).not.toHaveBeenCalled();
+        expect((await notices(order.id)).map(({ orderStatus, status, errorCode }) => [orderStatus, status, errorCode])).toEqual([
+          ['SEPARADO', 'DISCARDED', 'ORDER_STATUS_CHANGED'],
+          ['EM_ROTA', 'DISCARDED', change === 'store WhatsApp change' ? 'STORE_WHATSAPP_CHANGED' : 'ORDER_STATUS_CHANGED'],
+        ]);
+      },
+    );
+
+    it('waits for a disconnected WhatsApp, sends after reconnecting and expires after six hours', async () => {
+      const { store, instance } = await setupStore(ownerA);
+      const setStatus = (status: 'CONNECTED' | 'DISCONNECTED') =>
+        prisma.whatsAppInstance.update({ where: { id: instance.id }, data: { status } });
+      await setStatus('DISCONNECTED');
+      const waiting = await createOrder(ownerA, store);
+      const expiring = await createOrder(ownerA, store);
+      expect((await move(ownerA, waiting.id, 'SEPARADO')).json().statusNotification).toEqual({
+        status: 'QUEUED',
+        message: 'Status atualizado. Aviso na fila. O WhatsApp da loja está desconectado; o envio acontece quando ele reconectar.',
+      });
+      const now = new Date();
+      await dispatcher.dispatchDue(now);
+      expect(send).not.toHaveBeenCalled();
+      expect(await notices(waiting.id)).toEqual([expect.objectContaining({ status: 'PENDING', attempts: 0 })]);
+
+      await setStatus('CONNECTED');
+      await dispatcher.dispatchDue(later(now, 1_000));
+      expect(send).toHaveBeenCalledOnce();
+
+      await setStatus('DISCONNECTED');
+      expect((await move(ownerA, expiring.id, 'SEPARADO')).statusCode).toBe(200);
+      await dispatcher.dispatchDue(later(now, 6 * 60 * 60 * 1000 + 60_000));
+      expect(await notices(expiring.id)).toEqual([expect.objectContaining({ status: 'DISCARDED', errorCode: 'NOTICE_EXPIRED' })]);
+
+      const expired = await detail(ownerA, expiring.id);
+      expect(expired.json().customerNotices).toEqual([expect.objectContaining({
+        orderStatus: 'SEPARADO', status: 'DISCARDED', reason: 'O aviso ficou mais de 6 horas na fila sem envio.',
+      })]);
+      expect(expired.json().customerNotices[0]).not.toHaveProperty('errorCode');
+      const list = await app.inject({ method: 'GET', url: '/api/store-orders?status=SEPARADO', headers: authHeaders(ownerA) });
+      expect(Object.fromEntries(list.json().data.map((order: { id: string; customerNoticeFailed: boolean }) =>
+        [order.id, order.customerNoticeFailed]))).toEqual({ [waiting.id]: false, [expiring.id]: true });
+    });
+
+    it('retries provider failures up to three times before marking the notice as failed', async () => {
+      const { store } = await setupStore(ownerA);
+      const order = await createOrder(ownerA, store);
+      send.mockRejectedValue(new EvolutionRequestError('Provider unavailable', 503));
+      expect((await move(ownerA, order.id, 'SEPARADO')).statusCode).toBe(200);
+      const now = new Date();
+      await dispatcher.dispatchDue(now);
+      expect(await notices(order.id)).toEqual([
+        expect.objectContaining({ status: 'PENDING', attempts: 1, errorCode: 'EVOLUTION_HTTP_503' }),
+      ]);
+      await dispatcher.dispatchDue(later(now, 30_000));
+      expect(send).toHaveBeenCalledOnce();
+      await dispatcher.dispatchDue(later(now, 65_000));
+      await dispatcher.dispatchDue(later(now, 150_000));
+      expect(send).toHaveBeenCalledTimes(2);
+      await dispatcher.dispatchDue(later(now, 190_000));
+      await dispatcher.dispatchDue(later(now, 600_000));
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(await notices(order.id)).toEqual([
+        expect.objectContaining({ status: 'FAILED', attempts: 3, errorCode: 'EVOLUTION_HTTP_503' }),
+      ]);
+      expect(await prisma.message.count({ where: { tenantId: ownerA.tenantId, status: 'FAILED' } })).toBe(3);
+
+      expect((await detail(ownerA, order.id)).json().customerNotices).toEqual([expect.objectContaining({
+        status: 'FAILED', attempts: 3, reason: 'O WhatsApp não respondeu após 3 tentativas.',
+      })]);
+      const list = await app.inject({ method: 'GET', url: '/api/store-orders', headers: authHeaders(ownerA) });
+      expect(list.json().data).toEqual([expect.objectContaining({ id: order.id, customerNoticeFailed: true })]);
+    });
+
+    it('pauses the WhatsApp after a rate limit and serves the next customer before retrying', async () => {
+      const { store } = await setupStore(ownerA);
+      const limited = await createOrder(ownerA, store);
+      const next = await createOrder(ownerA, store);
+      send.mockRejectedValueOnce(new EvolutionRequestError('Too many requests', 429));
+      for (const { id } of [limited, next]) expect((await move(ownerA, id, 'SEPARADO')).statusCode).toBe(200);
+      const now = new Date();
+      await dispatcher.dispatchDue(now);
+      await dispatcher.dispatchDue(later(now, 30_000));
+      expect(send).toHaveBeenCalledOnce();
+      await dispatcher.dispatchDue(later(now, 65_000));
+      await dispatcher.dispatchDue(later(now, 80_000));
+      expect(send.mock.calls.map(([, destination]) => destination)).toEqual([
+        expect.stringContaining(limited.contact.phone!),
+        expect.stringContaining(next.contact.phone!),
+        expect.stringContaining(limited.contact.phone!),
+      ]);
+      expect(await notices(limited.id)).toEqual([expect.objectContaining({ status: 'SENT', attempts: 2 })]);
+    });
+
+    it.each([
+      { label: 'a refused number', error: new EvolutionRequestError('Bad request', 400), code: 'EVOLUTION_HTTP_400',
+        reason: 'O WhatsApp recusou o envio. Confira o número do contato.' },
+      { label: 'an unconfirmed send', error: new EvolutionRequestError('Timeout'), code: 'EVOLUTION_NETWORK_UNCERTAIN',
+        reason: 'Não foi possível confirmar o envio. Confira a conversa no Atendimento antes de reenviar.' },
+    ])('does not retry $label', async ({ error, code, reason }) => {
+      const { store } = await setupStore(ownerA);
+      const order = await createOrder(ownerA, store);
+      send.mockRejectedValue(error);
+      expect((await move(ownerA, order.id, 'SEPARADO')).statusCode).toBe(200);
+      const now = new Date();
+      await dispatcher.dispatchDue(now);
+      await dispatcher.dispatchDue(later(now, 10 * 60_000));
+      expect(send).toHaveBeenCalledOnce();
+      expect(await notices(order.id)).toEqual([expect.objectContaining({ status: 'FAILED', attempts: 1, errorCode: code })]);
+      expect((await detail(ownerA, order.id)).json().customerNotices[0]).toMatchObject({ status: 'FAILED', reason });
+    });
+
+    it('recovers an interrupted send without repeating an accepted message', async () => {
+      const { store } = await setupStore(ownerA);
+      const accepted = await createOrder(ownerA, store);
+      const interrupted = await createOrder(ownerA, store);
+      expect((await move(ownerA, accepted.id, 'SEPARADO')).statusCode).toBe(200);
+      const now = new Date();
+      await dispatcher.dispatchDue(now);
+      expect(send).toHaveBeenCalledOnce();
+      const [sent] = await notices(accepted.id);
+      const message = await prisma.message.findUniqueOrThrow({ where: { id: sent.messageId! } });
+      await prisma.storeOrderCustomerNotice.update({ where: { id: sent.id }, data: {
+        status: 'PROCESSING', sentAt: null, messageId: null, claimedUntil: later(now, 1_000),
+        updatedAt: new Date(message.createdAt.getTime() - 1_000),
+      } });
+
+      expect((await move(ownerA, interrupted.id, 'SEPARADO')).statusCode).toBe(200);
+      const [queued] = await notices(interrupted.id);
+      await prisma.storeOrderCustomerNotice.update({ where: { id: queued.id }, data: {
+        status: 'PROCESSING', attempts: 1, claimedUntil: later(now, 1_000),
+      } });
+
+      await dispatcher.dispatchDue(later(now, 15_000));
+      expect(await notices(accepted.id)).toEqual([expect.objectContaining({ status: 'SENT', messageId: message.id })]);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send.mock.calls[1][1]).toContain(interrupted.contact.phone!);
+      expect(await notices(interrupted.id)).toEqual([expect.objectContaining({ status: 'SENT', attempts: 2 })]);
+    });
+
+    it('keeps notices isolated by tenant, module and store access', async () => {
+      const a = await setupStore(ownerA);
+      const b = await setupStore(ownerB);
+      const orderA = await createOrder(ownerA, a.store);
+      const orderB = await createOrder(ownerB, b.store);
+      expect((await move(ownerA, orderA.id, 'SEPARADO')).statusCode).toBe(200);
+      expect((await move(ownerB, orderB.id, 'SEPARADO')).statusCode).toBe(200);
+      expect((await move(ownerA, orderB.id, 'EM_ROTA')).statusCode).toBe(404);
+      const deliveries = await prisma.module.findUniqueOrThrow({ where: { key: 'deliveries' } });
+      await prisma.tenantModule.create({ data: { tenantId: ownerA.tenantId, moduleId: deliveries.id, enabled: false } });
+
+      await dispatcher.dispatchDue();
+      expect(sentInstances()).toEqual([b.instance.instanceName]);
+      expect(await notices(orderA.id)).toEqual([expect.objectContaining({ status: 'PENDING', attempts: 0 })]);
+      expect((await detail(ownerB, orderA.id)).statusCode).toBe(404);
+
+      const otherStore = await createStore(ownerB);
+      const member = await seedMember(app, prisma, ownerB.tenantId, { name: 'Outra loja' });
+      try {
+        await prisma.tenantUserStore.create({ data: { tenantId: ownerB.tenantId, tenantUserId: member.membershipId, storeId: otherStore.id } });
+        expect((await detail(member, orderB.id)).statusCode).toBe(404);
+        expect((await detail(ownerB, orderB.id)).json().customerNotices).toEqual([
+          expect.objectContaining({ status: 'SENT', orderStatus: 'SEPARADO', reason: null }),
+        ]);
+      } finally {
+        await prisma.user.delete({ where: { id: member.userId } });
+      }
+    });
   });
 });

@@ -21,6 +21,7 @@ import {
   EvolutionClient,
   EvolutionRequestError,
   type EvolutionInstanceSummary,
+  type EvolutionWebhookConfig,
 } from './evolution/evolution.client.js';
 import { WhatsAppContactSyncService } from './whatsapp-contact-sync.service.js';
 import type {
@@ -166,7 +167,6 @@ const WEBHOOK_EVENTS = [
   'CONNECTION_UPDATE',
   'QRCODE_UPDATED',
   'STATUS_INSTANCE',
-  'LOGOUT_INSTANCE',
 ];
 
 const EVOLUTION_INSTANCE_POLL_INTERVAL_MS = 250;
@@ -174,7 +174,6 @@ const EVOLUTION_INSTANCE_POLL_TIMEOUT_MS = 10_000;
 const DISCONNECT_CONFIRM_DELAY_MS = 500;
 const CONNECT_POLL_INTERVAL_MS = 1_000;
 const CONNECT_RESTORE_WAIT_MS = 10_000;
-const CONNECT_QR_GRACE_MS = 3_000;
 const SYSTEM_USER_ID = '00000000-0000-4000-8000-000000000001';
 const SYSTEM_MEMBERSHIP_ID = '00000000-0000-4000-8000-000000000002';
 const TERMINAL_DISCONNECT_REASONS = new Set([401, 403]);
@@ -553,7 +552,6 @@ export class WhatsAppInstancesService implements OnModuleInit {
           attemptId,
         });
         this.clearConnectionQr(instance.id);
-        await this.releaseDuplicateSessions(instance);
         if (instance.status !== WhatsAppInstanceStatus.CONNECTED) {
           await this.syncContactsOnConnect(instance);
         }
@@ -1331,7 +1329,6 @@ export class WhatsAppInstancesService implements OnModuleInit {
       });
 
       if (status === WhatsAppInstanceStatus.CONNECTED) {
-        await this.releaseDuplicateSessions(current);
         await this.syncContactsOnConnect(current);
       }
     }
@@ -1446,13 +1443,6 @@ export class WhatsAppInstancesService implements OnModuleInit {
           if (result?.changed) {
             changed += 1;
           }
-          // Reconnectable closes such as the 440 conflict are not reported by
-          // webhook, so a duplicated number can flap while the CRM still shows
-          // CONNECTED. Instances are scanned from the most recent connection
-          // request, which therefore keeps the number.
-          if (snapshot && result?.status === WhatsAppInstanceStatus.CONNECTED && !result.changed) {
-            await this.releaseDuplicateSessions(instance, snapshot);
-          }
           if (result?.status === WhatsAppInstanceStatus.DISCONNECTED) {
             await this.restoreAbandonedSession(instance, 'reconcile', snapshot);
           }
@@ -1534,6 +1524,30 @@ export class WhatsAppInstancesService implements OnModuleInit {
       });
     }
 
+    const current = await this.prisma.whatsAppInstance.findFirst({
+      where: { id: row.id, tenantId: row.tenantId, active: true },
+      select: {
+        id: true,
+        tenantId: true,
+        instanceName: true,
+        status: true,
+        connectionIntent: true,
+        connectionStatusReason: true,
+        connectionObservedAt: true,
+      },
+    });
+    if (
+      !current ||
+      current.instanceName !== row.instanceName ||
+      this.restoreStates.get(row.id) !== state
+    ) {
+      return skip('session_changed');
+    }
+    const latestSkip = this.restoreSkipReason(current);
+    if (latestSkip) {
+      return skip(latestSkip);
+    }
+
     // Checked again right before taking the lock: the reads above yield, and two
     // concurrent connects would open two sockets for the same session.
     if (this.connectionOperations.has(row.id)) {
@@ -1554,12 +1568,16 @@ export class WhatsAppInstancesService implements OnModuleInit {
       try {
         response = await this.evolution.connect(row.instanceName);
       } catch (error) {
-        // The provider could not be reached: this says nothing about the
-        // session, so it does not consume an attempt.
+        // A lost response can still have opened a socket at the provider.
+        // Back off before another connect, including when a send triggers it.
+        state.attempts = attempt;
+        state.nextAttemptAt = Date.now() + RESTORE_BACKOFF_BASE_MS * 2 ** (attempt - 1);
+        state.exhausted = attempt >= RESTORE_MAX_ATTEMPTS;
         this.logConnection('restore.failed', {
           ...context,
           attempt,
-          counted: false,
+          counted: true,
+          outcome: 'response_unknown',
           error: sanitizeConnectionError(error),
         });
         return false;
@@ -2084,97 +2102,6 @@ export class WhatsAppInstancesService implements OnModuleInit {
     }
   }
 
-  /**
-   * WhatsApp keeps one live session per device credential. When the same number
-   * is also linked to another Evolution instance, the sessions keep replacing
-   * each other (stream conflict 440) and the provider reconnects them in a loop,
-   * so the number "keeps disconnecting". The instance that has just connected is
-   * the one the operator wants: the other sessions of the same number are logged
-   * out, either orphan provider instances or instances of the same tenant.
-   * Another tenant's session is never touched, only reported. The periodic
-   * reconciliation passes a provider snapshot it already loaded.
-   */
-  private async releaseDuplicateSessions(
-    instance: { id: string; tenantId: string; instanceName: string },
-    snapshot?: EvolutionInstanceSummary[],
-  ): Promise<void> {
-    try {
-      await this.releaseDuplicateSessionsUnchecked(instance, snapshot);
-    } catch (error) {
-      this.logger.warn(
-        `Could not release duplicate sessions for instance ${instance.id}: ${
-          error instanceof Error ? error.message : 'unknown'
-        }`,
-      );
-    }
-  }
-
-  private async releaseDuplicateSessionsUnchecked(
-    instance: { id: string; tenantId: string; instanceName: string },
-    snapshot?: EvolutionInstanceSummary[],
-  ): Promise<void> {
-    const providerInstances = snapshot ?? (await this.evolution.fetchInstances());
-
-    const current = providerInstances.find((entry) => entry.name === instance.instanceName);
-    const ownerNumber = normalizeOwnerNumber(current?.ownerJid ?? null);
-    if (!ownerNumber) {
-      return;
-    }
-
-    const duplicates = providerInstances.filter(
-      (entry) =>
-        entry.name !== instance.instanceName &&
-        entry.state?.toLowerCase() !== 'close' &&
-        normalizeOwnerNumber(entry.ownerJid) === ownerNumber,
-    );
-    if (duplicates.length === 0) {
-      return;
-    }
-
-    const known = await this.prisma.whatsAppInstance.findMany({
-      where: { instanceName: { in: duplicates.map((entry) => entry.name) } },
-      select: { id: true, tenantId: true, instanceName: true },
-    });
-    const knownByName = new Map(known.map((entry) => [entry.instanceName, entry]));
-
-    for (const duplicate of duplicates) {
-      const owned = knownByName.get(duplicate.name);
-      const payload = {
-        instanceId: instance.id,
-        tenantId: instance.tenantId,
-        instanceName: instance.instanceName,
-        duplicateInstanceName: duplicate.name,
-        duplicateInstanceId: owned?.id ?? null,
-        duplicateState: duplicate.state,
-      };
-
-      if (owned && owned.tenantId !== instance.tenantId) {
-        this.logConnection('duplicate_session_foreign_tenant', payload);
-        continue;
-      }
-
-      try {
-        await this.evolution.disconnect(duplicate.name);
-      } catch (error) {
-        this.logConnection('duplicate_session_release_failed', {
-          ...payload,
-          error: error instanceof Error ? error.message : 'unknown',
-        });
-        continue;
-      }
-
-      duplicate.state = 'close';
-      this.logConnection('duplicate_session_released', payload);
-      if (owned) {
-        await this.applyConnectionObservation(duplicate.name, 'close', {
-          observedAt: new Date(),
-          source: 'disconnect',
-          reason: SESSION_REPLACED_REASON,
-        });
-      }
-    }
-  }
-
   private async syncContactsOnConnect(instance: {
     tenantId: string;
     instanceName: string;
@@ -2244,12 +2171,13 @@ export class WhatsAppInstancesService implements OnModuleInit {
   private async ensureInstanceAndConnect(instance: {
     id: string;
     instanceName: string;
+    credentialsEncrypted: string | null;
   }): Promise<ConnectionAttempt> {
     const { instanceName } = instance;
     if (!(await this.evolution.instanceExists(instanceName))) {
       try {
         // The create response already carries the QR code for a fresh instance.
-        return { raw: await this.evolution.createInstance(instanceName), state: 'close' };
+        return { raw: await this.createEvolutionInstance(instance), state: 'close' };
       } catch (error) {
         if (!isEvolutionAlreadyExists(error)) {
           throw error;
@@ -2299,7 +2227,7 @@ export class WhatsAppInstancesService implements OnModuleInit {
     // Last resort, only when explicitly enabled: the in-memory session is
     // broken and the provider keeps answering without a usable ticket.
     this.logger.warn(`Recreating stale Evolution instance ${instanceName}`);
-    return { raw: await this.recreateEvolutionInstance(instanceName), state: 'close' };
+    return { raw: await this.recreateEvolutionInstance(instance), state: 'close' };
   }
 
   private async waitForProviderToSettle(
@@ -2329,9 +2257,8 @@ export class WhatsAppInstancesService implements OnModuleInit {
   /**
    * A single connect. Without a ticket in the answer, the provider is either
    * restoring the stored session (it opens without a QR code) or the QR is not
-   * ready yet. Connect is only repeated while the provider reports
-   * `connecting`, where Evolution just returns the current QR; on `close` it
-   * would open another socket for the same session.
+   * ready yet. Polling only reads state and webhook QR updates: another connect
+   * can race a provider close and open a second socket for the same session.
    */
   private async requestConnection(instance: {
     id: string;
@@ -2369,17 +2296,6 @@ export class WhatsAppInstancesService implements OnModuleInit {
         return null;
       }
 
-      if (
-        snapshot.kind === 'confirmed' &&
-        snapshot.status === WhatsAppInstanceStatus.CONNECTING &&
-        Date.now() - startedAt >= CONNECT_QR_GRACE_MS
-      ) {
-        const raw = await this.evolution.connect(instance.instanceName).catch(() => null);
-        if (hasConnectionTicket(extractConnectionTicket(raw))) {
-          return { raw, state: 'connecting' };
-        }
-      }
-
       if (Date.now() >= deadline) {
         return null;
       }
@@ -2387,10 +2303,27 @@ export class WhatsAppInstancesService implements OnModuleInit {
     }
   }
 
-  private async recreateEvolutionInstance(instanceName: string): Promise<unknown> {
+  private async createEvolutionInstance(instance: {
+    instanceName: string;
+    credentialsEncrypted: string | null;
+  }): Promise<unknown> {
+    if (!this.config.get('PUBLIC_API_URL')) {
+      return this.evolution.createInstance(instance.instanceName);
+    }
+    return this.evolution.createInstance(
+      instance.instanceName,
+      this.connectionWebhook(instance.credentialsEncrypted),
+    );
+  }
+
+  private async recreateEvolutionInstance(instance: {
+    instanceName: string;
+    credentialsEncrypted: string | null;
+  }): Promise<unknown> {
+    const { instanceName } = instance;
     await this.removeFromEvolution(instanceName);
     await this.waitForEvolutionInstance(instanceName, false);
-    return this.evolution.createInstance(instanceName);
+    return this.createEvolutionInstance(instance);
   }
 
   private async removeFromEvolution(instanceName: string): Promise<void> {
@@ -2479,6 +2412,13 @@ export class WhatsAppInstancesService implements OnModuleInit {
     instanceName: string;
     credentialsEncrypted: string | null;
   }): Promise<WhatsAppWebhookResult> {
+    const webhook = this.connectionWebhook(instance.credentialsEncrypted);
+    await this.evolution.setWebhook(instance.instanceName, webhook.url, webhook.events);
+
+    return { webhookConfigured: true, webhookUrl: webhook.url.split('?')[0] };
+  }
+
+  private connectionWebhook(credentialsEncrypted: string | null): EvolutionWebhookConfig {
     const publicUrl = this.config.get('PUBLIC_API_URL');
     if (!publicUrl) {
       throw new AppException(
@@ -2488,15 +2428,18 @@ export class WhatsAppInstancesService implements OnModuleInit {
       );
     }
 
-    const secret = this.resolveWebhookSecret(instance.credentialsEncrypted);
+    const secret = this.resolveWebhookSecret(credentialsEncrypted);
     const prefix = this.config.getOrThrow('API_PREFIX');
     const baseUrl = `${trimTrailingSlash(publicUrl)}/${prefix}/webhooks/evolution`;
     const webhookUrl = `${baseUrl}?token=${encodeURIComponent(secret)}`;
 
-    await this.evolution.setWebhook(instance.instanceName, webhookUrl, this.webhookEvents());
-
-    // Never return the secret embedded in the URL.
-    return { webhookConfigured: true, webhookUrl: baseUrl };
+    return {
+      enabled: true,
+      url: webhookUrl,
+      events: this.webhookEvents(),
+      base64: false,
+      byEvents: false,
+    };
   }
 
   private webhookEvents(): string[] {

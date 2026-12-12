@@ -272,3 +272,32 @@ describe('EvolutionClient provider error details', () => {
     });
   });
 });
+
+describe('EvolutionClient connection webhooks', () => {
+  it('includes the webhook in creation so the initial events are delivered', async () => {
+    const { client, fetchMock } = createClient();
+    const webhook = {
+      enabled: true,
+      url: 'https://crm.example/api/webhooks/evolution?token=test',
+      events: ['CONNECTION_UPDATE', 'QRCODE_UPDATED'],
+      base64: false,
+      byEvents: false,
+    };
+
+    await client.createInstance('inst-1', webhook);
+
+    expect(sentBody(fetchMock)).toEqual({
+      instanceName: 'inst-1', qrcode: true, integration: 'WHATSAPP-BAILEYS', webhook,
+    });
+  });
+
+  it('disables event-specific paths when reconfiguring a single webhook endpoint', async () => {
+    const { client, fetchMock } = createClient();
+
+    await client.setWebhook('inst-1', 'https://crm.example/api/webhooks/evolution', ['CONNECTION_UPDATE']);
+
+    expect(sentBody(fetchMock)).toMatchObject({
+      webhook: { enabled: true, byEvents: false, base64: false },
+    });
+  });
+});

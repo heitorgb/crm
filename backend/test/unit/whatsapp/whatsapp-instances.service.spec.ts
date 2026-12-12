@@ -181,7 +181,6 @@ describe('WhatsAppInstancesService webhook reconciliation', () => {
         'CONNECTION_UPDATE',
         'QRCODE_UPDATED',
         'STATUS_INSTANCE',
-        'LOGOUT_INSTANCE',
       ],
     );
   });
@@ -220,7 +219,6 @@ describe('WhatsAppInstancesService webhook reconciliation', () => {
         'CONNECTION_UPDATE',
         'QRCODE_UPDATED',
         'STATUS_INSTANCE',
-        'LOGOUT_INSTANCE',
       ],
     );
   });
@@ -657,6 +655,28 @@ describe('WhatsAppInstancesService connect/disconnect', () => {
       pairingCode: '12345678',
       code: '2@fake',
     });
+  });
+
+  it('registers the webhook when creating the session, before the first provider events', async () => {
+    const { service, prisma, evolution } = createHarness({
+      PUBLIC_API_URL: 'https://crm.example',
+      API_PREFIX: 'api',
+      EVOLUTION_WEBHOOK_SECRET: 'secret',
+    });
+    prisma.whatsAppInstance.findFirst.mockResolvedValue(instanceRow);
+
+    await service.connect('i1');
+
+    expect(evolution.createInstance).toHaveBeenCalledWith('inst-1', expect.objectContaining({
+      enabled: true,
+      url: 'https://crm.example/api/webhooks/evolution?token=secret',
+      byEvents: false,
+      base64: false,
+      events: expect.arrayContaining(['CONNECTION_UPDATE', 'QRCODE_UPDATED', 'MESSAGES_UPSERT']),
+    }));
+    const webhook = evolution.createInstance.mock.calls[0][1] as { events: string[] };
+    expect(webhook.events).not.toContain('LOGOUT_INSTANCE');
+    expect(webhook.events).not.toContain('REMOVE_INSTANCE');
   });
 
   it('falls back to connect when a concurrent create wins the race', async () => {
@@ -1369,7 +1389,7 @@ describe('WhatsAppInstancesService duplicate sessions', () => {
     expect(normalizeOwnerNumber('@s.whatsapp.net')).toBeNull();
   });
 
-  it('logs out an orphan provider session of the same number when the instance connects', async () => {
+  it('preserves independently paired provider sessions of the same number', async () => {
     const { service, prisma, evolution } = createHarness({});
     prisma.whatsAppInstance.findUnique.mockResolvedValue(disconnectedRow);
     evolution.getConnectionState.mockResolvedValue({ instance: 'inst-1', state: 'open' });
@@ -1382,11 +1402,10 @@ describe('WhatsAppInstancesService duplicate sessions', () => {
 
     await service.applyConnectionObservation('inst-1', 'open', { source: 'webhook' });
 
-    expect(evolution.disconnect).toHaveBeenCalledTimes(1);
-    expect(evolution.disconnect).toHaveBeenCalledWith('old-inst');
+    expect(evolution.disconnect).not.toHaveBeenCalled();
   });
 
-  it('marks a same-tenant duplicate as disconnected with the replaced reason', async () => {
+  it('preserves another session in the same tenant when the instance connects', async () => {
     const { service, prisma, evolution, realtime } = createHarness({});
     prisma.whatsAppInstance.findUnique.mockImplementation(
       ({ where }: { where: { instanceName?: string; id?: string } }) =>
@@ -1407,11 +1426,11 @@ describe('WhatsAppInstancesService duplicate sessions', () => {
 
     await service.applyConnectionObservation('inst-1', 'open', { source: 'webhook' });
 
-    expect(evolution.disconnect).toHaveBeenCalledWith('inst-2');
-    expect(realtime.emitToTenant).toHaveBeenCalledWith(
+    expect(evolution.disconnect).not.toHaveBeenCalled();
+    expect(realtime.emitToTenant).not.toHaveBeenCalledWith(
       't1',
       'whatsapp.instance.updated',
-      expect.objectContaining({ instanceId: 'i2', status: 'DISCONNECTED', reason: 440 }),
+      expect.objectContaining({ instanceId: 'i2' }),
     );
   });
 
@@ -1448,7 +1467,7 @@ describe('WhatsAppInstancesService duplicate sessions', () => {
 });
 
 describe('WhatsAppInstancesService duplicate sessions during reconciliation', () => {
-  it('releases a silently flapping duplicate while the instance stays connected', async () => {
+  it('does not log out an unregistered instance during reconciliation', async () => {
     const { service, prisma, evolution } = createHarness({});
     prisma.whatsAppInstance.findMany
       .mockResolvedValueOnce([{ id: 'i1', tenantId: 't1', instanceName: 'inst-1' }])
@@ -1475,11 +1494,10 @@ describe('WhatsAppInstancesService duplicate sessions during reconciliation', ()
         orderBy: { connectionRequestedAt: { sort: 'desc', nulls: 'last' } },
       }),
     );
-    expect(evolution.fetchInstances).toHaveBeenCalledTimes(1);
-    expect(evolution.disconnect).toHaveBeenCalledWith('leftover');
+    expect(evolution.disconnect).not.toHaveBeenCalled();
   });
 
-  it('keeps the first scanned instance when two connected instances share the number', async () => {
+  it('keeps both independently paired sessions of the same number connected', async () => {
     const { service, prisma, evolution } = createHarness({});
     prisma.whatsAppInstance.findMany.mockImplementation(
       (args: { where: { instanceName?: unknown } }) =>
@@ -1529,10 +1547,9 @@ describe('WhatsAppInstancesService duplicate sessions during reconciliation', ()
 
     await service.reconcileConnectionStates();
 
-    expect(evolution.disconnect).toHaveBeenCalledTimes(1);
-    expect(evolution.disconnect).toHaveBeenCalledWith('inst-2');
+    expect(evolution.disconnect).not.toHaveBeenCalled();
     expect(rows['inst-1']?.status).toBe('CONNECTED');
-    expect(rows['inst-2']?.status).toBe('DISCONNECTED');
+    expect(rows['inst-2']?.status).toBe('CONNECTED');
   });
 });
 
@@ -1836,7 +1853,7 @@ describe('WhatsAppInstancesService automatic restore of an abandoned session', (
     expect(row.status).toBe('DISCONNECTED');
   });
 
-  it('does not count an attempt when the provider cannot be reached', async () => {
+  it('backs off after an uncertain connect response before retrying', async () => {
     const { service, evolution, row, provider } = setup();
     evolution.connect
       .mockRejectedValueOnce(new EvolutionRequestError('Evolution API request failed'))
@@ -1846,6 +1863,9 @@ describe('WhatsAppInstancesService automatic restore of an abandoned session', (
       });
 
     await service.reconcileConnectionStates();
+    await service.reconcileConnectionStates();
+    expect(evolution.connect).toHaveBeenCalledTimes(1);
+    allowNextAttempt(service);
     await service.reconcileConnectionStates();
 
     expect(evolution.connect).toHaveBeenCalledTimes(2);
@@ -1888,6 +1908,9 @@ describe('WhatsAppInstancesService automatic restore of an abandoned session', (
     await service.reconcileConnectionStates();
     expect(Date.now() - (row.connectionObservedAt?.getTime() ?? 0)).toBeLessThan(5_000);
 
+    await expect(service.ensureConnectedForSend('t1', 'i1')).resolves.toBe(false);
+    expect(evolution.connect).toHaveBeenCalledTimes(1);
+    allowNextAttempt(service);
     await expect(service.ensureConnectedForSend('t1', 'i1')).resolves.toBe(true);
     expect(evolution.connect).toHaveBeenCalledTimes(2);
     expect(row.status).toBe('CONNECTED');
@@ -1922,6 +1945,59 @@ describe('WhatsAppInstancesService automatic restore of an abandoned session', (
     const { service, evolution } = setup({ connectionObservedAt: new Date(Date.now() - 2_000) });
 
     await expect(service.ensureConnectedForSend('t1', 'i1')).resolves.toBe(false);
+
+    expect(evolution.connect).not.toHaveBeenCalled();
+  });
+
+  it('rechecks provider activity received while loading the restore snapshot', async () => {
+    const { service, evolution } = setup();
+    let reads = 0;
+    evolution.getConnectionState.mockImplementation(async () => {
+      if (++reads === 4) {
+        await service.applyProviderQr(
+          { id: 'i1', tenantId: 't1', instanceName: 'inst-1' },
+          { qrcode: { base64: 'bmV3LXFy', code: '2@new' } },
+          new Date(),
+        );
+      }
+      return { instance: 'inst-1', state: 'close' };
+    });
+
+    await service.reconcileConnectionStates();
+
+    expect(evolution.connect).not.toHaveBeenCalled();
+  });
+
+  it('does not restore a session that was replaced while reading the provider', async () => {
+    const { service, evolution, prisma, row } = setup();
+    prisma.whatsAppInstance.findFirst.mockResolvedValue({ ...row, instanceName: 'new-session' });
+
+    await service.reconcileConnectionStates();
+
+    expect(evolution.connect).not.toHaveBeenCalled();
+  });
+
+  it('does not restore an instance that is no longer active in its tenant', async () => {
+    const { service, evolution, prisma } = setup();
+    prisma.whatsAppInstance.findFirst.mockResolvedValue(null);
+
+    await service.reconcileConnectionStates();
+
+    expect(prisma.whatsAppInstance.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'i1', tenantId: 't1', active: true },
+    }));
+    expect(evolution.connect).not.toHaveBeenCalled();
+  });
+
+  it('honors a manual disconnect completed during the provider read', async () => {
+    const { service, evolution, row } = setup();
+    let reads = 0;
+    evolution.getConnectionState.mockImplementation(() => {
+      if (++reads === 4) row.connectionIntent = 'DISCONNECT';
+      return Promise.resolve({ instance: 'inst-1', state: 'close' });
+    });
+
+    await service.reconcileConnectionStates();
 
     expect(evolution.connect).not.toHaveBeenCalled();
   });
@@ -2042,6 +2118,28 @@ describe('WhatsAppInstancesService with a provider reconnect storm', () => {
 
       expect(ticket).toMatchObject({ status: 'CONNECTED', qrCodeBase64: null });
       expect(evolution.connect).toHaveBeenCalledTimes(1);
+    });
+
+    it('only polls while a slow session restores, even after the QR grace period', async () => {
+      vi.useFakeTimers();
+      try {
+        const { service, prisma, evolution } = createHarness(STORM_ENV);
+        prisma.whatsAppInstance.findFirst.mockResolvedValue(instanceRow);
+        evolution.instanceExists.mockResolvedValue(true);
+        evolution.connect.mockResolvedValue({ count: 0 });
+        const started = Date.now();
+        evolution.getConnectionState.mockImplementation(() => Promise.resolve({
+          instance: 'inst-1',
+          state: Date.now() - started >= 5_000 ? 'open' : 'connecting',
+        }));
+
+        const pending = service.connect('i1');
+        await vi.advanceTimersByTimeAsync(6_000);
+        await expect(pending).resolves.toMatchObject({ status: 'CONNECTED' });
+        expect(evolution.connect).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('returns the QR code the provider delivers by webhook while pairing', async () => {

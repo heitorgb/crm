@@ -738,7 +738,6 @@ describe('WhatsApp attendance (integration)', () => {
         'CONNECTION_UPDATE',
         'QRCODE_UPDATED',
         'STATUS_INSTANCE',
-        'LOGOUT_INSTANCE',
       ]);
       expect(webhook?.url).toContain('/api/webhooks/evolution?token=');
       expect(JSON.stringify(response.json())).not.toContain('super-secret-webhook');

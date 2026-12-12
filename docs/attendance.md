@@ -904,12 +904,17 @@ O CRM separa quatro coisas que antes eram confundidas: **estado confirmado** pel
   (ver "Sessão abandonada pela Evolution" abaixo); as demais quedas continuam exigindo o operador.
 - Uma leitura periódica não traz motivo. Ao confirmar de novo o mesmo estado, ela **preserva** o
   motivo informado pelo provedor na queda (`connection_status_reason`), em vez de apagá-lo.
-- **Sessão única por número:** o tratamento de sessões duplicadas (`ownerJid` em
-  `GET /instance/fetchInstances`) foi preservado. Ao conectar (ou na reconciliação), instâncias
-  órfãs e instâncias do mesmo tenant com o mesmo número são encerradas e ficam `DISCONNECTED` com
-  motivo `440`. Sessões de outro tenant nunca são tocadas — apenas logadas
-  (`whatsapp.connection.duplicate_session_foreign_tenant`). Falha nessa verificação nunca impede a
-  atualização do estado da conexão.
+- **Sessões independentes:** o mesmo telefone (`ownerJid`) pode ter mais de um dispositivo
+  vinculado. Isso não comprova compartilhamento de credenciais nem conflito `440`. O CRM não faz
+  logout de outras instâncias pelo telefone, sejam elas da mesma organização, de outra organização
+  ou desconhecidas pelo CRM. Logout e exclusão ficam restritos às ações explícitas do operador.
+- **Webhook desde a criação:** com `PUBLIC_API_URL` configurada, o webhook autenticado é enviado
+  no próprio `POST /instance/create`, como no ThunderCRM, para receber os primeiros eventos de QR,
+  conexão e sincronização. Criação e reconfiguração usam `byEvents: false`, pois todos os eventos
+  chegam à mesma rota. `LOGOUT_INSTANCE` e `REMOVE_INSTANCE` não são assinados: a Evolution pode
+  aguardar a entrega antes de terminar a limpeza, prolongando a operação quando o CRM está
+  indisponível. `CONNECTION_UPDATE`, `STATUS_INSTANCE` e a reconciliação continuam verificando
+  desconexões; o receptor mantém compatibilidade com eventos antigos de logout.
 
 #### Sessão abandonada pela Evolution (restauração automática)
 
@@ -939,9 +944,10 @@ O que o CRM faz (`WhatsAppInstancesService.restoreAbandonedSession`): repete aut
 1. `WHATSAPP_AUTO_RESTORE_ENABLED` (padrão `true`).
 2. A instância está `DISCONNECTED` confirmada pelo CRM e a intenção **não** é `DISCONNECT`.
 3. O motivo da queda não exige novo pareamento: `401`, `402`, `403`, `406`, `411` e `440` nunca são
-   restaurados. `440`/`411` indicam outra sessão ou outro aparelho no mesmo número; restaurar
-   brigaria com ela. `408` é tentado: se a Evolution tiver apagado a sessão, ela responde com QR e o
-   CRM para na primeira tentativa.
+   restaurados. `440`/`411` indicam conflito de sessão/dispositivo; restaurar poderia
+   disputar as mesmas credenciais. Isso não autoriza desconectar outros dispositivos pelo telefone.
+   `408` é tentado: se a Evolution tiver apagado a sessão, ela responde com QR e o CRM para na
+   primeira tentativa.
 4. A queda foi confirmada há pelo menos `WHATSAPP_AUTO_RESTORE_MIN_CLOSED_MS` (padrão 30 s). O
    instante usado é o da primeira confirmação vista pelo processo, porque a leitura periódica atualiza
    `connection_observed_at`. Isso evita competir com a reconexão da própria Evolution: duas conexões
@@ -961,7 +967,8 @@ caso de sucesso, aplica `CONNECTED` pela mesma máquina de estados (geração/ve
 emitir um QR, a sessão salva foi perdida: o CRM registra `restore.requires_pairing` e não tenta mais
 até uma ação do operador. Sem `open` nem QR, a tentativa conta (`restore.failed`), com espera de 1 e
 depois 2 minutos, até 3 tentativas por queda (`restore.exhausted`). Falha de rede ao chamar a
-Evolution não conta tentativa. O contador zera quando a instância volta a `CONNECTED` ou numa
+Evolution também conta tentativa e respeita o mesmo intervalo: a requisição pode ter aberto um
+socket mesmo quando sua resposta se perde. O contador zera quando a instância volta a `CONNECTED` ou numa
 conexão/desconexão manual.
 
 Gatilhos: a reconciliação periódica (a queda é restaurada em 1 a 2 minutos) e a pré-checagem de
@@ -1006,8 +1013,9 @@ O que o CRM faz para não criar nem alimentar o loop:
     `WHATSAPP_PROVIDER_SETTLE_MS` (padrão 15 s), o CRM **não** chama `connect`. Ele espera a
     reconexão da própria Evolution: se ela abrir, a instância fica conectada sem QR; se continuar
     reconectando, responde `409 WHATSAPP_PROVIDER_RECONNECTING`.
-  - Com a Evolution quieta, o `connect` é feito **uma única vez**. Ele só é repetido com a Evolution
-    em `connecting`, quando ela apenas devolve o QR atual. Repetir com `close` abriria outro socket.
+  - Com a Evolution quieta, o `connect` é feito **uma única vez por tentativa**. Durante a espera,
+    o CRM apenas consulta o estado e acompanha o QR por webhook. Não repete `connect` nem após
+    ler `connecting`: o estado pode mudar para `close` antes da próxima chamada e abrir outro socket.
   - Se a sessão salva for restaurada sem QR, o CRM aguarda o `open` (até 10 s) e responde
     "conectado", em vez de mostrar um QR antigo ou dar erro.
 - **Oscilação não derruba o status**: uma leitura `close`/`refused` até
@@ -1015,12 +1023,34 @@ O que o CRM faz para não criar nem alimentar o loop:
   inconclusiva (`snapshot.inconclusive`, `reason: recently_open`) e mantém o estado confirmado. Assim
   o envio continua liberado durante a oscilação. Isso não vale para `401`, `402`, `403`, `406` e
   `408`, que a Evolution não reconecta: nesses casos a queda é aplicada na hora. `0` desliga a regra.
-- **Restauração automática** só roda com a Evolution quieta (condição 7 acima).
+- **Restauração automática** só roda com a Evolution quieta (condição 7 acima). Depois das leituras
+  externas, o CRM relê a instância ativa com escopo de tenant e confere novamente a intenção do
+  operador, o estado e os eventos recentes. Uma desconexão manual ou atividade nova durante essas
+  leituras cancela a restauração.
 - **Alerta**: 5 ou mais `close 440` em 5 minutos geram, no máximo a cada 10 minutos por instância,
   `whatsapp.connection.conflict_storm` (warn), com a orientação de reiniciar a Evolution.
 
 Os sinais (último evento, última leitura `open`, quedas 440) ficam em memória, por processo. Depois
 de um reinício do backend, eles recomeçam vazios.
+
+#### Validação da estabilidade após publicação
+
+As correções de 12/12/2026 foram comparadas com `chat-novo-back` (ThunderCRM): manutenção da sessão
+pela Evolution, webhook junto da criação e ausência de logout automático de outras instâncias.
+Não há migration nova nem troca automática da versão da Evolution.
+
+Após publicar o backend, o boot reconfigura os webhooks das instâncias ativas. Confirmar no ambiente
+real a URL pública acessível pela Evolution, a versão/imagem em execução, a persistência da sessão
+e a existência de apenas um processo da Evolution usando as mesmas credenciais de dispositivo.
+O arquivo `whatsapp-diagnostico.txt` é histórico e não comprova o estado atual do servidor.
+
+Validar envio e recebimento, reinício somente do backend, interrupção breve da Evolution e
+recuperação sem QR quando a sessão ainda existe. Conferir a reconciliação do status e os eventos
+`restore.*`, `disconnect.confirmed` e `conflict_storm` com o diagnóstico atualizado. Um conflito
+já instalado dentro da Evolution exige intervenção no provedor; a alteração do CRM não encerra
+sockets antigos de um processo já em execução. Os testes automatizados simulam o provedor e não
+substituem esse acompanhamento em produção. As travas de operações/restauração e o backoff seguem
+em memória por processo; múltiplas réplicas do backend exigem validação adicional de concorrência.
 
 #### Diagnóstico no servidor
 

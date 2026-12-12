@@ -42,6 +42,14 @@ export interface EvolutionInstanceSummary {
   ownerJid: string | null;
 }
 
+export interface EvolutionWebhookConfig {
+  enabled: boolean;
+  url: string;
+  events: string[];
+  base64: boolean;
+  byEvents: boolean;
+}
+
 export interface EvolutionHistoryMessagesQuery {
   from: Date;
   to: Date;
@@ -180,11 +188,12 @@ export class EvolutionClient {
     return { instance: resolvedName, state, kind: 'unknown' };
   }
 
-  async createInstance(instanceName: string): Promise<unknown> {
+  async createInstance(instanceName: string, webhook?: EvolutionWebhookConfig): Promise<unknown> {
     return this.request('POST', '/instance/create', {
       instanceName,
       qrcode: true,
       integration: 'WHATSAPP-BAILEYS',
+      ...(webhook ? { webhook } : {}),
     });
   }
 
@@ -278,7 +287,7 @@ export class EvolutionClient {
 
   async setWebhook(instanceName: string, url: string, events: string[]): Promise<unknown> {
     return this.request('POST', `/webhook/set/${encodeURIComponent(instanceName)}`, {
-      webhook: { enabled: true, url, events, base64: false },
+      webhook: { enabled: true, url, events, base64: false, byEvents: false },
     });
   }
 

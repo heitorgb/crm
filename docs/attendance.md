@@ -167,6 +167,9 @@ Em **Configurações → WhatsApp** (`/configuracoes?tab=whatsapp`):
    - Se **já existe e está `open`**, reutiliza: grava `CONNECTED` e não gera QR nem recria.
    - Se **já existe e está `close`/`connecting`**, reutiliza via `GET /instance/connect` e devolve
      o QR/ticket atual. Não há remoção nem recriação.
+   - Se está `connecting` sem QR nem evento de conexão há `WHATSAPP_CONNECTING_STALL_MS` (padrão
+     2 min), o socket travou e o QR guardado nele seria recusado pelo celular: a API responde
+     `409 WHATSAPP_PROVIDER_STALLED` sem chamar `connect`. Ver "Socket travado em `connecting`".
    - Se o `connect` não devolver ticket, o backend tenta novamente uma vez. Só recria
      (`DELETE /instance/delete` + `POST /instance/create`) quando
      `WHATSAPP_AUTO_RECREATE_STALE_SESSION=true`; por padrão a API responde erro para que a sessão
@@ -195,6 +198,10 @@ Em **Configurações → WhatsApp** (`/configuracoes?tab=whatsapp`):
    No boot do backend o webhook é **reconciliado** para todas as instâncias ativas (inclusive
    desconectadas), de modo que mudar `PUBLIC_API_URL` ou adicionar eventos se autocorrige no próximo
    restart sem depender de reconfiguração manual.
+   A Evolution 2.3.x não conhece `MESSAGING_HISTORY_SET` e recusa a lista inteira com `400`
+   (`webhook.events[0] is not one of enum values`). Nesse caso o CRM reenvia a lista sem esse
+   evento e passa a usá-la até o próximo restart, quando a reconciliação do boot tenta a lista
+   completa de novo. A criação da instância não valida a lista na 2.3.x e não é afetada.
 5. **Desconectar** usa `DELETE /instance/logout` e só grava `DISCONNECTED` após
    `GET /instance/connectionState` confirmar `close`/`disconnected`
    (`WHATSAPP_DISCONNECT_CONFIRM_TIMEOUT_MS`, padrão 10 s). Se o logout responder erro/timeout mas o
@@ -284,7 +291,8 @@ Em **Configurações → WhatsApp** (`/configuracoes?tab=whatsapp`):
   conclusão.
 - Instâncias existentes recebem `MESSAGING_HISTORY_SET` na reconciliação de webhook do boot ou
   pela ação **Reconfigurar webhook**. `MESSAGES_SET` só é assinado quando a importação automática
-  está habilitada.
+  está habilitada. Na Evolution 2.3.x o evento não existe e fica fora da assinatura (ver o passo 4
+  de "Conectar um número").
 
 ### Importação automática de contatos
 
@@ -861,6 +869,8 @@ O CRM separa quatro coisas que antes eram confundidas: **estado confirmado** pel
   `GET /instance/connectionState`.
 - Uma leitura `open` válida mantém ou restaura `CONNECTED` e limpa o motivo anterior.
 - Uma leitura `connecting` não rebaixa o estado confirmado: a sessão está iniciando, não caiu.
+  Se ela continua sem QR nem evento de conexão por `WHATSAPP_CONNECTING_STALL_MS`, o CRM registra
+  `whatsapp.connection.provider_stalled`, sem mudar o estado (ver "Socket travado em `connecting`").
 - Uma leitura `close`/`disconnected` só é persistida após **confirmação por leituras consecutivas**
   (`WHATSAPP_CONNECTION_CONFIRM_READS`, padrão 3, com intervalo
   `WHATSAPP_CONNECTION_CONFIRM_INTERVAL_MS`, padrão 500 ms). Uma única leitura negativa, um
@@ -1032,6 +1042,34 @@ O que o CRM faz para não criar nem alimentar o loop:
 
 Os sinais (último evento, última leitura `open`, quedas 440) ficam em memória, por processo. Depois
 de um reinício do backend, eles recomeçam vazios.
+
+#### Socket travado em `connecting`
+
+Diagnóstico de produção (14/12/2026, Evolution 2.3.8):
+
+- Uma instância ficou mais de 24 h em `connecting` na Evolution, sem QR novo nem evento de conexão.
+- Na 2.3.8, `GET /instance/connect` com o estado `connecting` não abre socket: devolve o QR guardado
+  em memória (`instance.qrCode`). O CRM entregava esse QR antigo e o celular respondia "Não foi
+  possível conectar o dispositivo".
+- Reiniciar o container da Evolution destravou: ela tentou a sessão salva, o WhatsApp recusou
+  (`401 Connection Failure`), a sessão foi apagada e o **Conectar** seguinte abriu um socket novo,
+  com QR válido.
+
+O que o CRM faz:
+
+- `connecting` só é legítimo enquanto a Evolution pareia (QR novo a cada ~45 s) ou restaura a
+  sessão (abre ou fecha em segundos). Sem QR nem evento de conexão por
+  `WHATSAPP_CONNECTING_STALL_MS` (padrão 2 min), o socket é considerado travado.
+- **Conectar** não chama `GET /instance/connect` nesse caso: responde
+  `409 WHATSAPP_PROVIDER_STALLED`, com a orientação de pedir ao suporte o reinício da Evolution, e
+  registra `whatsapp.connection.provider_stalled` (warn).
+- A reconciliação periódica, a leitura de status e a pré-checagem de envio registram o mesmo warn,
+  no máximo a cada 10 minutos por instância. O estado confirmado não muda.
+- Os sinais ficam em memória: depois de um reinício do backend, a janela só conta a partir da
+  subida do processo. A detecção depende dos webhooks: se eles não chegam ao CRM, uma instância que
+  está gerando QR também parece travada.
+- O CRM não reinicia a Evolution nem faz logout sozinho. Para destravar:
+  `docker restart orderup-evolution`.
 
 #### Validação da estabilidade após publicação
 

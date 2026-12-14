@@ -32,6 +32,16 @@ export class WhatsAppProviderReconnectingError extends AppException {
   }
 }
 
+export class WhatsAppProviderStalledError extends AppException {
+  constructor() {
+    super(
+      'WHATSAPP_PROVIDER_STALLED',
+      'A conexão deste número travou na Evolution e ela não gera um QR Code novo. Peça ao suporte para reiniciar a Evolution e tente conectar de novo.',
+      409,
+    );
+  }
+}
+
 export class WhatsAppInstanceLimitReachedError extends AppException {
   constructor(used: number) {
     const message =

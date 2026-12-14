@@ -14,6 +14,7 @@ import {
   WhatsAppConnectionInProgressError,
   WhatsAppInstanceLimitReachedError,
   WhatsAppProviderReconnectingError,
+  WhatsAppProviderStalledError,
 } from '../../../src/modules/whatsapp/whatsapp.errors.js';
 import {
   normalizeOwnerNumber,
@@ -67,6 +68,7 @@ const DEFAULT_ENV: Record<string, unknown> = {
   WHATSAPP_QR_CACHE_TTL_MS: 60_000,
   WHATSAPP_INSTANCE_RECONCILE_INTERVAL_MS: 60_000,
   WHATSAPP_AUTO_RECREATE_STALE_SESSION: false,
+  WHATSAPP_CONNECTING_STALL_MS: 120_000,
 };
 
 function createHarness(env: Record<string, unknown>, evolutionConfigured = true): Harness {
@@ -261,6 +263,87 @@ describe('WhatsAppInstancesService webhook reconciliation', () => {
     await expect(reconcile(service)).resolves.toBeUndefined();
 
     expect(evolution.setWebhook).toHaveBeenCalledTimes(2);
+  });
+
+  describe('with an Evolution that does not know MESSAGING_HISTORY_SET (2.3.x)', () => {
+    const WEBHOOK_ENV = {
+      PUBLIC_API_URL: 'https://crm.example',
+      EVOLUTION_WEBHOOK_SECRET: 'secret',
+      API_PREFIX: 'api',
+    };
+    const instances = [
+      { id: 'i1', tenantId: 't1', instanceName: 'inst-1', credentialsEncrypted: null },
+      { id: 'i2', tenantId: 't1', instanceName: 'inst-2', credentialsEncrypted: null },
+    ];
+
+    function enumRejection(): EvolutionRequestError {
+      return new EvolutionRequestError('Evolution API responded with status 400', 400, {
+        providerMessage:
+          'webhook.events[0] is not one of enum values: APPLICATION_STARTUP,QRCODE_UPDATED',
+      });
+    }
+
+    function sentLists(evolution: EvolutionMock): Array<[string, string[]]> {
+      return evolution.setWebhook.mock.calls.map(
+        (call) => [call[0] as string, call[2] as string[]] as [string, string[]],
+      );
+    }
+
+    it('subscribes without the event and keeps using the accepted list', async () => {
+      const { service, prisma, evolution } = createHarness(WEBHOOK_ENV);
+      prisma.whatsAppInstance.findMany.mockResolvedValue(instances);
+      evolution.setWebhook.mockRejectedValueOnce(enumRejection());
+
+      await reconcile(service);
+
+      const [first, retry, next] = sentLists(evolution);
+      expect(sentLists(evolution)).toHaveLength(3);
+      expect(first?.[0]).toBe('inst-1');
+      expect(first?.[1]).toContain('MESSAGING_HISTORY_SET');
+      expect(retry).toEqual([
+        'inst-1',
+        first?.[1].filter((event) => event !== 'MESSAGING_HISTORY_SET'),
+      ]);
+      expect(next).toEqual(['inst-2', retry?.[1]]);
+    });
+
+    it('reports the webhook as configured through the reconfigure action', async () => {
+      const { service, prisma, evolution } = createHarness(WEBHOOK_ENV);
+      prisma.whatsAppInstance.findFirst.mockResolvedValue({ ...instances[0], status: 'CONNECTED' });
+      evolution.setWebhook.mockRejectedValueOnce(enumRejection());
+
+      await expect(service.configureWebhook('i1')).resolves.toEqual({
+        webhookConfigured: true,
+        webhookUrl: 'https://crm.example/api/webhooks/evolution',
+      });
+      expect(evolution.setWebhook).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the event when Evolution fails for another reason', async () => {
+      const { service, prisma, evolution } = createHarness(WEBHOOK_ENV);
+      prisma.whatsAppInstance.findMany.mockResolvedValue(instances);
+      evolution.setWebhook.mockRejectedValueOnce(
+        new EvolutionRequestError('Evolution API responded with status 500', 500),
+      );
+
+      await reconcile(service);
+
+      const lists = sentLists(evolution);
+      expect(lists.map(([name]) => name)).toEqual(['inst-1', 'inst-2']);
+      expect(lists[1]?.[1]).toContain('MESSAGING_HISTORY_SET');
+    });
+
+    it('keeps the event when the list without it is refused too', async () => {
+      const { service, prisma, evolution } = createHarness(WEBHOOK_ENV);
+      prisma.whatsAppInstance.findMany.mockResolvedValue(instances);
+      evolution.setWebhook.mockRejectedValue(enumRejection());
+
+      await reconcile(service);
+
+      const lists = sentLists(evolution);
+      expect(lists.map(([name]) => name)).toEqual(['inst-1', 'inst-1', 'inst-2', 'inst-2']);
+      expect(lists[2]?.[1]).toContain('MESSAGING_HISTORY_SET');
+    });
   });
 });
 
@@ -2247,5 +2330,143 @@ describe('WhatsAppInstancesService with a provider reconnect storm', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe('WhatsAppInstancesService with a provider socket stuck in connecting', () => {
+  const STALL_ENV = { WHATSAPP_CONNECTING_STALL_MS: 120_000 };
+  const instanceRow = {
+    id: 'i1',
+    tenantId: 't1',
+    instanceName: 'inst-1',
+    status: 'CONNECTING',
+    active: true,
+    credentialsEncrypted: null,
+  };
+  let warn: ReturnType<typeof vi.spyOn>;
+
+  function stalledWarnings(): string[] {
+    return warn.mock.calls
+      .map((call: unknown[]) => String(call[0]))
+      .filter((message: string) => message.startsWith('whatsapp.connection.provider_stalled'));
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    warn.mockRestore();
+    vi.useRealTimers();
+  });
+
+  describe('manual connect', () => {
+    function connectingHarness() {
+      const harness = createHarness(STALL_ENV);
+      harness.prisma.whatsAppInstance.findFirst.mockResolvedValue(instanceRow);
+      harness.evolution.instanceExists.mockResolvedValue(true);
+      harness.evolution.getConnectionState.mockResolvedValue({
+        instance: 'inst-1',
+        state: 'connecting',
+      });
+      return harness;
+    }
+
+    it('refuses the QR cached by a socket that stopped sending QR and connection events', async () => {
+      const { service, prisma, evolution } = connectingHarness();
+      vi.advanceTimersByTime(STALL_ENV.WHATSAPP_CONNECTING_STALL_MS);
+
+      await expect(service.connect('i1')).rejects.toBeInstanceOf(WhatsAppProviderStalledError);
+
+      expect(evolution.connect).not.toHaveBeenCalled();
+      expect(prisma.whatsAppInstance.update).not.toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ status: 'CONNECTING' }) }),
+      );
+      const warnings = stalledWarnings();
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('"source":"connect"');
+      expect(warnings[0]).toContain('"lastProviderEventAt":null');
+    });
+
+    it('returns the current QR while the provider keeps rotating it', async () => {
+      const { service, evolution } = connectingHarness();
+      vi.advanceTimersByTime(STALL_ENV.WHATSAPP_CONNECTING_STALL_MS * 2);
+      await service.applyProviderQr(
+        { id: 'i1', tenantId: 't1', instanceName: 'inst-1' },
+        { qrcode: { base64: 'cm90YXRlZA==', code: '2@rotated' } },
+        new Date(),
+      );
+      vi.advanceTimersByTime(45_000);
+
+      const ticket = await service.connect('i1');
+
+      expect(ticket.status).toBe('CONNECTING');
+      expect(evolution.connect).toHaveBeenCalledTimes(1);
+      expect(stalledWarnings()).toHaveLength(0);
+    });
+
+    it('does not judge the provider before this process has listened for the whole window', async () => {
+      const { service, evolution } = connectingHarness();
+      vi.advanceTimersByTime(STALL_ENV.WHATSAPP_CONNECTING_STALL_MS - 1_000);
+
+      const ticket = await service.connect('i1');
+
+      expect(ticket.status).toBe('CONNECTING');
+      expect(evolution.connect).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('reconciliation', () => {
+    const row = {
+      id: 'i1',
+      tenantId: 't1',
+      instanceName: 'inst-1',
+      status: 'CONNECTED',
+      connectionObservedAt: null,
+      connectionRequestedAt: null,
+      connectionStatusReason: null,
+      connectionVersion: 1,
+      connectionStateVersion: 1,
+      connectionIntent: 'NONE',
+    };
+
+    function connectingScan() {
+      const harness = createHarness(STALL_ENV);
+      harness.prisma.whatsAppInstance.findMany.mockResolvedValue([
+        { id: 'i1', tenantId: 't1', instanceName: 'inst-1', status: row.status },
+      ]);
+      harness.prisma.whatsAppInstance.findUnique.mockResolvedValue(row);
+      harness.evolution.getConnectionState.mockResolvedValue({
+        instance: 'inst-1',
+        state: 'connecting',
+      });
+      return harness;
+    }
+
+    it('warns once about a stuck socket and keeps the confirmed state', async () => {
+      const { service, prisma } = connectingScan();
+      vi.advanceTimersByTime(STALL_ENV.WHATSAPP_CONNECTING_STALL_MS);
+
+      await service.reconcileConnectionStates();
+      vi.advanceTimersByTime(60_000);
+      await service.reconcileConnectionStates();
+
+      const warnings = stalledWarnings();
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('"source":"reconcile"');
+      expect(warnings[0]).toContain('"instanceName":"inst-1"');
+      expect(prisma.whatsAppInstance.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('stays quiet while the provider keeps sending connection events', async () => {
+      const { service } = connectingScan();
+      vi.advanceTimersByTime(STALL_ENV.WHATSAPP_CONNECTING_STALL_MS);
+      await service.applyConnectionObservation('inst-1', 'connecting', { source: 'webhook' });
+
+      await service.reconcileConnectionStates();
+
+      expect(stalledWarnings()).toHaveLength(0);
+    });
   });
 });

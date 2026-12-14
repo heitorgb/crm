@@ -36,6 +36,7 @@ import {
   WhatsAppInstanceNameConflictError,
   WhatsAppInstanceNotFoundError,
   WhatsAppProviderReconnectingError,
+  WhatsAppProviderStalledError,
 } from './whatsapp.errors.js';
 
 export interface WhatsAppHistorySyncView {
@@ -151,6 +152,7 @@ export interface ResolvedInstance {
   status: WhatsAppInstanceStatus;
 }
 
+const HISTORY_COMPLETION_EVENT = 'MESSAGING_HISTORY_SET';
 const WEBHOOK_EVENTS = [
   'MESSAGES_UPSERT',
   'MESSAGES_UPDATE',
@@ -191,6 +193,7 @@ const FINAL_CLOSE_REASONS = new Set([401, 402, 403, 406, 408]);
 const CONFLICT_STORM_WINDOW_MS = 5 * 60_000;
 const CONFLICT_STORM_THRESHOLD = 5;
 const CONFLICT_STORM_LOG_INTERVAL_MS = 10 * 60_000;
+const STALL_LOG_INTERVAL_MS = 10 * 60_000;
 const UNEXPECTED_RESTORE_SKIPS = new Set([
   'provider_unavailable',
   'provider_instance_missing',
@@ -240,6 +243,7 @@ interface ProviderSignals {
   lastOpenAt: number;
   conflictCloses: number[];
   stormLoggedAt: number;
+  stallLoggedAt: number;
 }
 
 interface RestoreState {
@@ -258,6 +262,8 @@ export class WhatsAppInstancesService implements OnModuleInit {
   private readonly qrCache = new Map<string, WhatsAppConnectionQr>();
   private readonly restoreStates = new Map<string, RestoreState>();
   private readonly providerSignals = new Map<string, ProviderSignals>();
+  private readonly startedAt = Date.now();
+  private historyEventRejected = false;
   private reconcileRunning = false;
 
   constructor(
@@ -930,6 +936,9 @@ export class WhatsAppInstancesService implements OnModuleInit {
         previousStatus: current.status,
         version: current.connectionVersion,
       });
+      if (this.isProviderStalled(instanceName)) {
+        this.warnProviderStalled(current, source);
+      }
       return this.observationResult(
         current,
         current.status,
@@ -1714,7 +1723,13 @@ export class WhatsAppInstancesService implements OnModuleInit {
   private signalsFor(instanceName: string): ProviderSignals {
     let signals = this.providerSignals.get(instanceName);
     if (!signals) {
-      signals = { lastActivityAt: 0, lastOpenAt: 0, conflictCloses: [], stormLoggedAt: 0 };
+      signals = {
+        lastActivityAt: 0,
+        lastOpenAt: 0,
+        conflictCloses: [],
+        stormLoggedAt: 0,
+        stallLoggedAt: 0,
+      };
       this.providerSignals.set(instanceName, signals);
     }
     return signals;
@@ -1722,6 +1737,43 @@ export class WhatsAppInstancesService implements OnModuleInit {
 
   private isProviderActive(instanceName: string, windowMs: number): boolean {
     return Date.now() - this.signalsFor(instanceName).lastActivityAt < windowMs;
+  }
+
+  /**
+   * Evolution keeps a socket `connecting` only while it pairs (a new QR every
+   * ~45 s) or restores the session (open or close within seconds). With no QR
+   * and no connection event for longer than that, the socket is stuck and
+   * `GET /instance/connect` only returns the QR cached before it stalled, which
+   * the phone refuses. Only restarting Evolution creates a new socket. Signals
+   * live in memory, so the window never starts before this process did.
+   */
+  private isProviderStalled(instanceName: string): boolean {
+    const lastSignalAt = Math.max(this.signalsFor(instanceName).lastActivityAt, this.startedAt);
+    return Date.now() - lastSignalAt >= this.config.get('WHATSAPP_CONNECTING_STALL_MS');
+  }
+
+  private warnProviderStalled(
+    instance: { id: string; tenantId: string; instanceName: string },
+    source: ConnectionObservationSource,
+  ): void {
+    const now = Date.now();
+    const signals = this.signalsFor(instance.instanceName);
+    if (source !== 'connect' && now - signals.stallLoggedAt < STALL_LOG_INTERVAL_MS) {
+      return;
+    }
+    signals.stallLoggedAt = now;
+    this.logger.warn(
+      `whatsapp.connection.provider_stalled ${JSON.stringify({
+        instanceId: instance.id,
+        tenantId: instance.tenantId,
+        instanceName: instance.instanceName,
+        source,
+        lastProviderEventAt:
+          signals.lastActivityAt > 0 ? new Date(signals.lastActivityAt).toISOString() : null,
+        quietForMs: now - Math.max(signals.lastActivityAt, this.startedAt),
+        hint: 'Evolution keeps this instance connecting without QR or connection events; restart the Evolution container, then connect again',
+      })}`,
+    );
   }
 
   private isFlapping(instanceName: string, reason: number | null): boolean {
@@ -2170,6 +2222,7 @@ export class WhatsAppInstancesService implements OnModuleInit {
 
   private async ensureInstanceAndConnect(instance: {
     id: string;
+    tenantId: string;
     instanceName: string;
     credentialsEncrypted: string | null;
   }): Promise<ConnectionAttempt> {
@@ -2193,6 +2246,11 @@ export class WhatsAppInstancesService implements OnModuleInit {
 
     if (state === 'open') {
       return { raw: null, state };
+    }
+
+    if (state === 'connecting' && this.isProviderStalled(instanceName)) {
+      this.warnProviderStalled(instance, 'connect');
+      throw new WhatsAppProviderStalledError();
     }
 
     // On `close`, Evolution opens a new socket without ending the previous
@@ -2413,7 +2471,28 @@ export class WhatsAppInstancesService implements OnModuleInit {
     credentialsEncrypted: string | null;
   }): Promise<WhatsAppWebhookResult> {
     const webhook = this.connectionWebhook(instance.credentialsEncrypted);
-    await this.evolution.setWebhook(instance.instanceName, webhook.url, webhook.events);
+    try {
+      await this.evolution.setWebhook(instance.instanceName, webhook.url, webhook.events);
+    } catch (error) {
+      if (
+        !isEvolutionValidationError(error) ||
+        !webhook.events.includes(HISTORY_COMPLETION_EVENT)
+      ) {
+        throw error;
+      }
+      // Evolution 2.3.x does not know this event and rejects the whole list.
+      // Once the list without it is accepted, it is left out until a restart,
+      // when the boot reconciliation tries the full list again.
+      await this.evolution.setWebhook(
+        instance.instanceName,
+        webhook.url,
+        webhook.events.filter((event) => event !== HISTORY_COMPLETION_EVENT),
+      );
+      this.historyEventRejected = true;
+      this.logger.log(
+        `Evolution rejected the ${HISTORY_COMPLETION_EVENT} webhook event; subscribing without it`,
+      );
+    }
 
     return { webhookConfigured: true, webhookUrl: webhook.url.split('?')[0] };
   }
@@ -2447,7 +2526,9 @@ export class WhatsAppInstancesService implements OnModuleInit {
     // indicator. Full history batches are only subscribed when import is
     // explicitly enabled; the indicator can also use the progress carried by
     // the history notification event.
-    const events = ['MESSAGING_HISTORY_SET', ...WEBHOOK_EVENTS];
+    const events = this.historyEventRejected
+      ? [...WEBHOOK_EVENTS]
+      : [HISTORY_COMPLETION_EVENT, ...WEBHOOK_EVENTS];
     return this.config.get('WHATSAPP_HISTORY_IMPORT_ENABLED')
       ? ['MESSAGES_SET', ...events]
       : events;
@@ -2683,6 +2764,10 @@ function isEvolutionAlreadyExists(error: unknown): boolean {
 
 function isEvolutionNotFound(error: unknown): boolean {
   return error instanceof EvolutionRequestError && error.httpStatus === 404;
+}
+
+function isEvolutionValidationError(error: unknown): boolean {
+  return error instanceof EvolutionRequestError && error.httpStatus === 400;
 }
 
 function isEvolutionMissing(error: unknown): boolean {
